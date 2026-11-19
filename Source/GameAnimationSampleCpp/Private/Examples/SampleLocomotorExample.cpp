@@ -77,6 +77,15 @@ void ASampleLocomotorWalker::PawnClientRestart()
     InstallLocalMappings();
 }
 
+FRotator ASampleLocomotorWalker::GetTurretAimRotation() const
+{
+    if (IsLocallyControlled() || (HasAuthority() && GetController()))
+    {
+        return GetControlRotation();
+    }
+    return GetBaseAimRotation();
+}
+
 void ASampleLocomotorWalker::InstallLocalMappings()
 {
     const auto* Player = Cast<APlayerController>(GetController());

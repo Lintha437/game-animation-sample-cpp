@@ -127,4 +127,19 @@ namespace SamplePropertyAccess
             Property->SetPropertyValue_InContainer(Snapshot->ContainerPtrToValuePtr<void>(&Object), bValue);
         }
     }
+
+    /** Invokes a reflected zero-arg function returning a struct value, or Fallback if missing. */
+    template <typename ValueType>
+    ValueType InvokeStructResult(UObject& Object, FName Name, ValueType Fallback)
+    {
+        UFunction* Function = Object.FindFunction(Name);
+        const auto* Result = Function ? CastField<FStructProperty>(Function->GetReturnProperty()) : nullptr;
+        if (!Result || Result->Struct != TBaseStructure<ValueType>::Get())
+        {
+            return Fallback;
+        }
+        FStructOnScope Args(Function);
+        Object.ProcessEvent(Function, Args.GetStructMemory());
+        return *Result->ContainerPtrToValuePtr<ValueType>(Args.GetStructMemory());
+    }
 }

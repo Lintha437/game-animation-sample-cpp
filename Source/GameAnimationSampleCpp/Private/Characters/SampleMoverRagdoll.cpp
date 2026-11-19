@@ -68,20 +68,6 @@ namespace
         *SecondBones->ContainerPtrToValuePtr<TArray<FName>>(Data) = Right;
         Library->ProcessEvent(Function, Data);
     }
-
-    template <typename ValueType>
-    ValueType ReadStructResult(ASampleMoverCharacter& Pawn, FName Name, ValueType Fallback)
-    {
-        UFunction* Function = Pawn.FindFunction(Name);
-        const auto* Result = Function ? CastField<FStructProperty>(Function->GetReturnProperty()) : nullptr;
-        if (!Result || Result->Struct != TBaseStructure<ValueType>::Get())
-        {
-            return Fallback;
-        }
-        FStructOnScope Args(Function);
-        Pawn.ProcessEvent(Function, Args.GetStructMemory());
-        return *Result->ContainerPtrToValuePtr<ValueType>(Args.GetStructMemory());
-    }
 }
 
 void ASampleMoverCharacter::InitializeRagdollRuntime()
@@ -311,7 +297,7 @@ void ASampleMoverCharacter::UpdateRagdollRollForce()
     const float Speed = Target.SizeSquared() < Current.SizeSquared() ? 0.5f : 2.0f;
     const FVector Automatic = FMath::VInterpConstantTo(Current, Target, GetWorld()->GetDeltaSeconds(), Speed);
     SamplePropertyAccess::WriteVector(*this, TEXT("Ragdoll_AutoRollForce"), Automatic);
-    const FVector MoveInput = ReadStructResult(*this, TEXT("Get_MoveInput"), FVector::ZeroVector);
+    const FVector MoveInput = SamplePropertyAccess::InvokeStructResult(*this, TEXT("Get_MoveInput"), FVector::ZeroVector);
     const FVector Roll = (MoveInput + Automatic).GetClampedToMaxSize(1.0);
     SamplePropertyAccess::WriteVector(*this, TEXT("Ragdoll_RollForce"), Roll);
     if (auto* Mesh = SampleMoverInternal::GetRagdollMesh(*this); Mesh && Mesh->IsAnySimulatingPhysics())

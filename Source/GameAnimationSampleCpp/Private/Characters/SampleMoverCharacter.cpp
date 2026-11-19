@@ -152,20 +152,6 @@ namespace
         SamplePropertyAccess::WriteVector(Pawn, Name, Value);
     }
 
-    template <typename ValueType>
-    ValueType ReadStructResult(ASampleMoverCharacter& Pawn, FName Name, ValueType Fallback)
-    {
-        UFunction* Function = Pawn.FindFunction(Name);
-        const auto* Result = Function ? CastField<FStructProperty>(Function->GetReturnProperty()) : nullptr;
-        if (!Result || Result->Struct != TBaseStructure<ValueType>::Get())
-        {
-            return Fallback;
-        }
-        FStructOnScope Args(Function);
-        Pawn.ProcessEvent(Function, Args.GetStructMemory());
-        return *Result->ContainerPtrToValuePtr<ValueType>(Args.GetStructMemory());
-    }
-
     void CopyEnum(const FProperty* Target, void* Destination, const FProperty* Source, const void* SourceContainer)
     {
         SamplePropertyAccess::CopyEnum(Target, Destination, Source, SourceContainer);
@@ -923,7 +909,7 @@ FMoverInputCmdContext ASampleMoverCharacter::BuildMoverInputCommand(int32 SimTim
     UScriptStruct* CustomType = Custom->Struct;
     void* CustomData = Custom->ContainerPtrToValuePtr<void>(this);
     Input->SetMoveInput(EMoveInputType::DirectionalIntent,
-        ReadStructResult(*this, TEXT("Get_MoveInput"), FVector::ZeroVector));
+        SamplePropertyAccess::InvokeStructResult(*this, TEXT("Get_MoveInput"), FVector::ZeroVector));
     Input->ControlRotation = ResolveAimingRotation();
     const auto* Jump = FindFProperty<FBoolProperty>(GetClass(), MoverJumpEdge);
     Input->bIsJumpJustPressed = Jump && Jump->GetPropertyValue_InContainer(this);

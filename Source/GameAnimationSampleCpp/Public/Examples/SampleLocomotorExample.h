@@ -55,6 +55,14 @@ public:
     /** Installs the same mappings when the owning player's pawn restarts. */
     virtual void PawnClientRestart() override;
 
+    /**
+     * Returns the authoritative or replicated aim rotation for turret alignment.
+     * Locally controlled pawns and the authority read ControlRotation; simulated proxies
+     * fall back to GetBaseAimRotation() (replicated actor yaw plus RemoteViewPitch).
+     */
+    UFUNCTION(BlueprintPure, Category = "Sample|Locomotor")
+    FRotator GetTurretAimRotation() const;
+
 protected:
     /** Context added to the owning local player once per input subsystem. */
     UPROPERTY(EditDefaultsOnly, Category = "Sample|Input")
