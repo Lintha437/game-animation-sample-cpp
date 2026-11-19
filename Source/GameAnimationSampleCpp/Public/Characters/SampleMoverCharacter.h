@@ -23,18 +23,23 @@ struct FSampleRagdollReplicationState
 {
     GENERATED_BODY()
 
+    /** True while authority holds the pawn in ragdoll mode. */
     UPROPERTY()
     bool bActive = false;
 
+    /** Authored E_RagdollInjuryState value converted to an enum byte. */
     UPROPERTY()
     uint8 InjuryState = 0;
 
+    /** World-space impulse applied to HitBoneName when entering ragdoll. */
     UPROPERTY()
     FVector_NetQuantize100 HitImpulse = FVector::ZeroVector;
 
+    /** Skeletal bone name targeted by HitImpulse, or None for full-body activation. */
     UPROPERTY()
     FName HitBoneName = NAME_None;
 
+    /** Non-zero sequence token used to deduplicate multicast and OnRep applications. */
     UPROPERTY()
     uint8 Sequence = 0;
 };
@@ -45,42 +50,55 @@ struct FSamplePairedInteractionSyncData
 {
     GENERATED_BODY()
 
+    /** Selected UMultiAnimAsset interaction asset for the matched role pair. */
     UPROPERTY()
     TObjectPtr<UObject> SelectedAnim = nullptr;
 
+    /** Pose Search database supplying schema metadata for motion warping. */
     UPROPERTY()
     TObjectPtr<UPoseSearchDatabase> SelectedDatabase = nullptr;
 
+    /** Role name assigned to this pawn inside SelectedAnim. */
     UPROPERTY()
     FName Role = NAME_None;
 
+    /** Starting playback time offset in seconds from Pose Search matching. */
     UPROPERTY()
     float SelectedTime = 0.0f;
 
+    /** Playback rate multiplier computed by Pose Search. */
     UPROPERTY()
     float WantedPlayRate = 1.0f;
 
+    /** Whether the selected animation asset loops. */
     UPROPERTY()
     bool bLoop = false;
 
+    /** Whether Pose Search selected a mirrored playback direction. */
     UPROPERTY()
     bool bIsMirrored = false;
 
+    /** Whether the matched result continued a prior Pose Search selection. */
     UPROPERTY()
     bool bIsContinuingPoseSearch = false;
 
+    /** Blend space coordinates produced alongside the Pose Search selection. */
     UPROPERTY()
     FVector BlendParameters = FVector::ZeroVector;
 
+    /** Role slot index for the actor inside the interaction result. */
     UPROPERTY()
     int32 RoleIndex = 0;
 
+    /** World-space actor root transforms for each participant at match time. */
     UPROPERTY()
     TArray<FTransform> ActorRootTransforms;
 
+    /** World-space root-bone transforms for each participant at match time. */
     UPROPERTY()
     TArray<FTransform> ActorRootBoneTransforms;
 
+    /** Participating pawns ordered by AnimContexts index for local AnimInstance lookup. */
     UPROPERTY()
     TArray<TObjectPtr<ASampleMoverCharacter>> ParticipantCharacters;
 };
@@ -643,28 +661,62 @@ public:
     /** Returns the number of active paired interaction collision entries tracked on this pawn. */
     int32 GetActivePairedInteractionCount() const { return PairedInteractions.Num(); }
 
+    /**
+     * Submits a client demo aim ray to authority so hit targets enter ragdoll across all peers.
+     * @param RayOrigin World-space aim camera origin.
+     * @param RayDirection Unit world-space aim direction.
+     */
     UFUNCTION(Server, Reliable)
     void ServerApplyRagdollDemoHit(FVector_NetQuantize100 RayOrigin, FVector_NetQuantizeNormal RayDirection);
 
+    /**
+     * Requests authority to rotate an aimed Mover pawn or spawn a new demo ragdoll target.
+     * @param DemoCharacterClass Target blueprint subclass configured on the ragdoll pawn.
+     * @param ViewLocation Owning controller world-space view origin.
+     * @param ViewRotation Owning controller view rotation.
+     */
     UFUNCTION(Server, Reliable)
     void ServerSpawnOrRotateRagdollDemoCharacter(UClass* DemoCharacterClass, FVector_NetQuantize100 ViewLocation, FRotator ViewRotation);
 
+    /** Forwards a local ragdoll trigger input or obstacle strike to authority. */
     UFUNCTION(Server, Reliable)
     void ServerTriggerManualRagdoll();
 
+    /** Forwards a local player ragdoll recovery request to authority. */
     UFUNCTION(Server, Reliable)
     void ServerRequestRagdollRecovery();
 
+    /**
+     * Requests authority to evaluate paired-interaction candidates and launch the interaction.
+     * @param InteractionType Authored Chooser interaction tag such as Shove or Takedown.
+     */
     UFUNCTION(Server, Reliable)
     void ServerRequestCharacterInteraction(FName InteractionType);
 
+    /**
+     * Broadcasts an authoritative ragdoll entry and impulse across all network peers.
+     * @param Sequence Deduplication sequence id matching ReplicatedRagdollState.Sequence.
+     * @param bStopActiveMontages Whether active montages stop before entering ragdoll.
+     * @param MontageBlendOut Blend-out settings used when stopping active montages.
+     * @param InjuryState Authored injury enum byte.
+     * @param HitImpulse World-space velocity impulse applied to HitBoneName.
+     * @param HitBoneName Target skeletal bone name for HitImpulse.
+     */
     UFUNCTION(NetMulticast, Reliable)
     void MulticastApplyRagdollHit(uint8 Sequence, bool bStopActiveMontages, FMontageBlendSettings MontageBlendOut,
         uint8 InjuryState, FVector_NetQuantize100 HitImpulse, FName HitBoneName);
 
+    /**
+     * Installs capsule ignore rules and skeletal tick dependencies with Partner on all peers.
+     * @param Partner Paired participant sharing the active interaction.
+     */
     UFUNCTION(NetMulticast, Reliable)
     void MulticastBeginPairedInteractionCollision(ASampleMoverCharacter* Partner);
 
+    /**
+     * Reconstructs MMI_CurrentResult and plays the paired montage across server and clients.
+     * @param SyncData Replicated Pose Search interaction result metadata and participants.
+     */
     UFUNCTION(NetMulticast, Reliable)
     void MulticastPlayCharacterInteraction(const FSamplePairedInteractionSyncData& SyncData);
 
