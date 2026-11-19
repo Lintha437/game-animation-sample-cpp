@@ -192,6 +192,7 @@ uint8 ASampleMoverCharacter::ResolveMovementModeValue() const
 
 ASampleMoverCharacter::ASampleMoverCharacter()
 {
+    SetReplicates(true);
     PawnPushComponent = CreateDefaultSubobject<USamplePawnPushComponent>(TEXT("SamplePawnPush"));
 }
 
