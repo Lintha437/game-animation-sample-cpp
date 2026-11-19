@@ -1,17 +1,89 @@
 #pragma once
 
 #include "Animation/AnimMontage.h"
+#include "Engine/NetSerialization.h"
 #include "GameFramework/Pawn.h"
 #include "MoverSimulationTypes.h"
+#include "PoseSearch/PoseSearchDatabase.h"
+#include "PoseSearch/PoseSearchResult.h"
 #include "SampleMoverCharacter.generated.h"
 
 class UInputAction;
 class UAudioComponent;
+class UPlayMoverMontageCallbackProxy;
 class USamplePawnPushComponent;
 class USkeletalMeshComponent;
 struct FKey;
 struct FInputActionValue;
 struct FSampleTraversalApproach;
+
+/** Replicated authoritative state tracking active ragdoll transitions and hit impulses. */
+USTRUCT()
+struct FSampleRagdollReplicationState
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    bool bActive = false;
+
+    UPROPERTY()
+    uint8 InjuryState = 0;
+
+    UPROPERTY()
+    FVector_NetQuantize100 HitImpulse = FVector::ZeroVector;
+
+    UPROPERTY()
+    FName HitBoneName = NAME_None;
+
+    UPROPERTY()
+    uint8 Sequence = 0;
+};
+
+/** Replicated paired interaction payload driving montage playback and warp context across peers. */
+USTRUCT()
+struct FSamplePairedInteractionSyncData
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    TObjectPtr<UObject> SelectedAnim = nullptr;
+
+    UPROPERTY()
+    TObjectPtr<UPoseSearchDatabase> SelectedDatabase = nullptr;
+
+    UPROPERTY()
+    FName Role = NAME_None;
+
+    UPROPERTY()
+    float SelectedTime = 0.0f;
+
+    UPROPERTY()
+    float WantedPlayRate = 1.0f;
+
+    UPROPERTY()
+    bool bLoop = false;
+
+    UPROPERTY()
+    bool bIsMirrored = false;
+
+    UPROPERTY()
+    bool bIsContinuingPoseSearch = false;
+
+    UPROPERTY()
+    FVector BlendParameters = FVector::ZeroVector;
+
+    UPROPERTY()
+    int32 RoleIndex = 0;
+
+    UPROPERTY()
+    TArray<FTransform> ActorRootTransforms;
+
+    UPROPERTY()
+    TArray<FTransform> ActorRootBoneTransforms;
+
+    UPROPERTY()
+    TArray<TObjectPtr<ASampleMoverCharacter>> ParticipantCharacters;
+};
 
 /** Native state queries and gameplay movement for the reference Mover pawn. */
 UCLASS(Abstract, Blueprintable)
@@ -553,7 +625,83 @@ private:
     UFUNCTION()
     void CompleteRagdollRecoveryCheck();
 
+public:
+    /** Registers replicated ragdoll synchronization state. */
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+
+    /**
+     * Broadcasts a selected paired-interaction result from authority and plays the matching montage
+     * on all peers, preserving Pose Search warp and IK context.
+     * @param InteractionResult Matched interaction descriptor selected on authority.
+     */
+    UFUNCTION(BlueprintCallable, Category = "Sample|Mover|Interaction")
+    void ExecuteCharacterInteractionAnimation(const FPoseSearchBlueprintResult& InteractionResult);
+
+    /** Returns the latest replicated ragdoll synchronization snapshot. */
+    const FSampleRagdollReplicationState& GetReplicatedRagdollState() const { return ReplicatedRagdollState; }
+
+    /** Returns the number of active paired interaction collision entries tracked on this pawn. */
+    int32 GetActivePairedInteractionCount() const { return PairedInteractions.Num(); }
+
+    UFUNCTION(Server, Reliable)
+    void ServerApplyRagdollDemoHit(FVector_NetQuantize100 RayOrigin, FVector_NetQuantizeNormal RayDirection);
+
+    UFUNCTION(Server, Reliable)
+    void ServerSpawnOrRotateRagdollDemoCharacter(UClass* DemoCharacterClass, FVector_NetQuantize100 ViewLocation, FRotator ViewRotation);
+
+    UFUNCTION(Server, Reliable)
+    void ServerTriggerManualRagdoll();
+
+    UFUNCTION(Server, Reliable)
+    void ServerRequestRagdollRecovery();
+
+    UFUNCTION(Server, Reliable)
+    void ServerRequestCharacterInteraction(FName InteractionType);
+
+    UFUNCTION(NetMulticast, Reliable)
+    void MulticastApplyRagdollHit(uint8 Sequence, bool bStopActiveMontages, FMontageBlendSettings MontageBlendOut,
+        uint8 InjuryState, FVector_NetQuantize100 HitImpulse, FName HitBoneName);
+
+    UFUNCTION(NetMulticast, Reliable)
+    void MulticastBeginPairedInteractionCollision(ASampleMoverCharacter* Partner);
+
+    UFUNCTION(NetMulticast, Reliable)
+    void MulticastPlayCharacterInteraction(const FSamplePairedInteractionSyncData& SyncData);
+
+    /** Executes the demo hit trace on authority and broadcasts ragdoll state and impulse. */
+    void ExecuteRagdollDemoHit(const FVector& RayOrigin, const FVector& RayDirection);
+
+    /** Executes authoritative target spawn or rotation for the ragdoll demo. */
+    void ExecuteSpawnOrRotateRagdollDemoCharacter(TSubclassOf<ASampleMoverCharacter> DemoCharacterClass,
+        const FVector& ViewLocation, const FRotator& ViewRotation);
+
+    /** Broadcasts and applies ragdoll entry with an optional bone impulse on authority. */
+    bool TriggerAuthoritativeRagdollWithImpulse(bool bStopActiveMontages, const FMontageBlendSettings& MontageBlendOut,
+        uint8 InjuryState, UAnimMontage* MontageToStop, const FVector& HitImpulse, FName HitBoneName);
+
+private:
     /** Resolves mutual pawn-to-pawn collision pushing across players and NPCs. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Sample|Collision", meta = (AllowPrivateAccess = "true"))
     TObjectPtr<USamplePawnPushComponent> PawnPushComponent;
+
+    UPROPERTY(Transient, ReplicatedUsing = OnRep_ReplicatedRagdollState)
+    FSampleRagdollReplicationState ReplicatedRagdollState;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UPlayMoverMontageCallbackProxy> ActiveInteractionMontageProxy = nullptr;
+
+    uint8 LastAppliedRagdollSequence = 0;
+
+    UFUNCTION()
+    void OnRep_ReplicatedRagdollState();
+
+    UFUNCTION()
+    void HandlePairedInteractionMontageEnded(FName NotifyName);
+
+    bool ApplyRagdollTriggerLocal(bool bStopActiveMontages, const FMontageBlendSettings& MontageBlendOut,
+        uint8 InjuryState, UAnimMontage* MontageToStop, const FVector& HitImpulse, FName HitBoneName);
+
+    void InstallPairedInteractionCollisionLocal(ASampleMoverCharacter* Partner);
+
+    void PlayCharacterInteractionLocal(const FSamplePairedInteractionSyncData& SyncData);
 };

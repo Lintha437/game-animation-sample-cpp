@@ -7,16 +7,21 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "DataDrivenCVars/DataDrivenCVars.h"
 #include "DefaultMovementSet/CharacterMoverComponent.h"
+#include "DefaultMovementSet/InstantMovementEffects/BasicInstantMovementEffects.h"
 #include "DrawDebugLibrary.h"
 #include "Engine/Engine.h"
+#include "Engine/EngineTypes.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetMathLibrary.h"
 #include "Kismet/KismetSystemLibrary.h"
+#include "MoveLibrary/PlayMoverMontageCallbackProxy.h"
 #include "MoverDataModelTypes.h"
+#include "Net/UnrealNetwork.h"
 #include "PhysicsControlBPLibrary.h"
 #include "PhysicsControlComponent.h"
+#include "PoseSearch/MultiAnimAsset.h"
 #include "StructUtils/UserDefinedStruct.h"
 #include "UObject/StructOnScope.h"
 #include "UserDefinedStructSupport.h"
@@ -67,6 +72,19 @@ namespace
         *FirstBones->ContainerPtrToValuePtr<TArray<FName>>(Data) = Left;
         *SecondBones->ContainerPtrToValuePtr<TArray<FName>>(Data) = Right;
         Library->ProcessEvent(Function, Data);
+    }
+
+    void QueueAuthoritativeModeTransition(UCharacterMoverComponent& Mover, const APawn& Pawn, FName ModeName)
+    {
+        Mover.QueueNextMode(ModeName);
+        if (Pawn.HasAuthority() && Pawn.GetNetMode() != NM_Standalone && Mover.HasBegunPlay())
+        {
+            auto Effect = MakeShared<FApplyVelocityEffect>();
+            Effect->VelocityToApply = FVector::ZeroVector;
+            Effect->bAdditiveVelocity = true;
+            Effect->ForceMovementMode = ModeName;
+            Mover.QueueInstantMovementEffect(Effect);
+        }
     }
 }
 
@@ -138,6 +156,18 @@ bool ASampleMoverCharacter::TryHandleRagdollModeTransition(FName PreviousMovemen
     }
     if (bExitRagdoll)
     {
+        if (HasAuthority())
+        {
+            ReplicatedRagdollState.bActive = false;
+            ReplicatedRagdollState.HitImpulse = FVector::ZeroVector;
+            ReplicatedRagdollState.HitBoneName = NAME_None;
+            if (++ReplicatedRagdollState.Sequence == 0)
+            {
+                ++ReplicatedRagdollState.Sequence;
+            }
+            LastAppliedRagdollSequence = ReplicatedRagdollState.Sequence;
+            ForceNetUpdate();
+        }
         RunMoverRagdollExit();
     }
     return true;
@@ -239,7 +269,7 @@ void ASampleMoverCharacter::UpdateRagdollBehavior()
     UpdatePredictedRagdollImpact();
     UpdateRagdollRollForce();
     UpdateRagdollGravity();
-    if (!IsPlayerControlled() && FMath::IsNearlyZero(SamplePropertyAccess::ReadNumber(GetClass(), this, TEXT("Ragdoll_Speed")), SettledRagdollSpeed))
+    if (HasAuthority() && !IsPlayerControlled() && FMath::IsNearlyZero(SamplePropertyAccess::ReadNumber(GetClass(), this, TEXT("Ragdoll_Speed")), SettledRagdollSpeed))
     {
         ScheduleRagdollRecoveryCheck();
     }
@@ -367,7 +397,7 @@ void ASampleMoverCharacter::UpdateCharacterInteractionCandidates()
 
     FScriptArrayHelper Candidates(Property, Property->ContainerPtrToValuePtr<void>(this));
     Candidates.EmptyValues();
-    if (!CanStartRagdollCharacterInteraction())
+    if ((!HasAuthority() && !IsLocallyControlled()) || !CanStartRagdollCharacterInteraction())
     {
         return;
     }
@@ -428,9 +458,12 @@ void ASampleMoverCharacter::HandleMoverTakedown()
 
 void ASampleMoverCharacter::SpawnOrRotateRagdollDemoCharacter(TSubclassOf<ASampleMoverCharacter> DemoCharacterClass)
 {
-    UWorld* World = GetWorld();
-    const APlayerController* ViewController = UGameplayStatics::GetPlayerController(this, 0);
-    if (!World || !ViewController || !DemoCharacterClass)
+    const APlayerController* ViewController = Cast<APlayerController>(GetController());
+    if (!ViewController)
+    {
+        ViewController = UGameplayStatics::GetPlayerController(this, 0);
+    }
+    if (!ViewController || !DemoCharacterClass)
     {
         return;
     }
@@ -438,11 +471,37 @@ void ASampleMoverCharacter::SpawnOrRotateRagdollDemoCharacter(TSubclassOf<ASampl
     FVector ViewLocation;
     FRotator ViewRotation;
     ViewController->GetPlayerViewPoint(ViewLocation, ViewRotation);
+    if (!HasAuthority())
+    {
+        ServerSpawnOrRotateRagdollDemoCharacter(DemoCharacterClass.Get(), ViewLocation, ViewRotation);
+        return;
+    }
+    ExecuteSpawnOrRotateRagdollDemoCharacter(DemoCharacterClass, ViewLocation, ViewRotation);
+}
+
+void ASampleMoverCharacter::ServerSpawnOrRotateRagdollDemoCharacter_Implementation(
+    UClass* DemoCharacterClass, FVector_NetQuantize100 ViewLocation, FRotator ViewRotation)
+{
+    if (DemoCharacterClass && DemoCharacterClass->IsChildOf(ASampleMoverCharacter::StaticClass()))
+    {
+        ExecuteSpawnOrRotateRagdollDemoCharacter(DemoCharacterClass, ViewLocation, ViewRotation);
+    }
+}
+
+void ASampleMoverCharacter::ExecuteSpawnOrRotateRagdollDemoCharacter(
+    TSubclassOf<ASampleMoverCharacter> DemoCharacterClass, const FVector& ViewLocation, const FRotator& ViewRotation)
+{
+    UWorld* World = GetWorld();
+    if (!HasAuthority() || !World || !DemoCharacterClass)
+    {
+        return;
+    }
+
     constexpr double TraceDistance = 1000.0;
     const FVector TraceEnd = ViewLocation + ViewRotation.Vector() * TraceDistance;
     FHitResult Hit;
-    UKismetSystemLibrary::LineTraceSingleForObjects(this, ViewLocation, TraceEnd, {ObjectTypeQuery1}, false, {},
-        EDrawDebugTrace::None, Hit, true);
+    UKismetSystemLibrary::LineTraceSingleForObjects(this, ViewLocation, TraceEnd,
+        {UEngineTypes::ConvertToObjectType(ECC_WorldStatic)}, false, {this}, EDrawDebugTrace::None, Hit, true);
 
     if (APawn* TargetPawn = Cast<APawn>(Hit.GetActor()))
     {
@@ -501,41 +560,63 @@ void ASampleMoverCharacter::ApplyRagdollDemoHit()
     FVector Origin;
     FVector Direction;
     ResolveRagdollDemoAim(Origin, Direction);
-    if (Direction.IsZero())
+    if (Direction.IsNearlyZero())
     {
         return;
     }
+    if (!HasAuthority())
+    {
+        ServerApplyRagdollDemoHit(Origin, Direction.GetSafeNormal());
+        return;
+    }
+    ExecuteRagdollDemoHit(Origin, Direction);
+}
+
+void ASampleMoverCharacter::ServerApplyRagdollDemoHit_Implementation(
+    FVector_NetQuantize100 RayOrigin, FVector_NetQuantizeNormal RayDirection)
+{
+    ExecuteRagdollDemoHit(RayOrigin, RayDirection);
+}
+
+void ASampleMoverCharacter::ExecuteRagdollDemoHit(const FVector& RayOrigin, const FVector& RayDirection)
+{
+    if (!HasAuthority() || !GetWorld() || RayDirection.IsNearlyZero() ||
+        (RayOrigin - GetActorLocation()).SizeSquared() > FMath::Square(2500.0))
+    {
+        return;
+    }
+
+    const FVector NormalizedDir = RayDirection.GetSafeNormal();
     constexpr double TraceDistance = 100000.0;
     FHitResult Hit;
-    if (!UKismetSystemLibrary::LineTraceSingleForObjects(this, Origin, Origin + Direction * TraceDistance,
-        {ObjectTypeQuery4}, false, {}, EDrawDebugTrace::None, Hit, true))
+    if (!UKismetSystemLibrary::LineTraceSingleForObjects(this, RayOrigin, RayOrigin + NormalizedDir * TraceDistance,
+        {UEngineTypes::ConvertToObjectType(ECC_PhysicsBody)}, false, {this}, EDrawDebugTrace::None, Hit, true))
     {
         return;
     }
 
     auto* Target = Cast<ASampleMoverCharacter>(Hit.GetActor());
     UFunction* Trigger = Target ? Target->FindFunction(TEXT("TriggerRagdoll")) : nullptr;
-    const auto* Stop = Trigger ? FindFProperty<FBoolProperty>(Trigger, TEXT("StopActiveMontages")) : nullptr;
     const FName InjuryName(TEXT("Ragdoll_InjuryState"));
     const auto* InjuryByte = Trigger ? FindFProperty<FByteProperty>(Trigger, InjuryName) : nullptr;
     const auto* InjuryEnum = Trigger ? FindFProperty<FEnumProperty>(Trigger, InjuryName) : nullptr;
     const UEnum* InjuryType = InjuryByte ? InjuryByte->Enum.Get() : (InjuryEnum ? InjuryEnum->GetEnum() : nullptr);
     const int64 InjuryValue = InjuryType ? InjuryType->GetValueByNameString(TEXT("NewEnumerator5")) : INDEX_NONE;
-    if (!Stop || InjuryValue == INDEX_NONE)
+    if (InjuryValue == INDEX_NONE)
     {
         return;
     }
 
-    FStructOnScope Args(Trigger);
-    void* Data = Args.GetStructMemory();
-    Stop->SetPropertyValue_InContainer(Data, true);
-    SamplePropertyAccess::WriteEnumByte(Trigger, Data, InjuryName, static_cast<uint8>(InjuryValue));
-    Target->ProcessEvent(Trigger, Data);
-    if (auto* Mesh = SampleMoverInternal::GetRagdollMesh(*Target))
+    FMontageBlendSettings BlendSettings;
+    if (const FStructProperty* DefaultBlend = SamplePropertyAccess::FindStructProperty(*Target, TEXT("DefaultRagdollMontageBlendOut"));
+        DefaultBlend && DefaultBlend->Struct == FMontageBlendSettings::StaticStruct())
     {
-        constexpr double ImpulseSpeed = 2500.0;
-        Mesh->AddImpulse(Direction * ImpulseSpeed, Hit.BoneName, true);
+        DefaultBlend->CopyCompleteValue(&BlendSettings, DefaultBlend->ContainerPtrToValuePtr<void>(Target));
     }
+
+    constexpr double ImpulseSpeed = 2500.0;
+    Target->TriggerAuthoritativeRagdollWithImpulse(true, BlendSettings, static_cast<uint8>(InjuryValue),
+        nullptr, NormalizedDir * ImpulseSpeed, Hit.BoneName);
 }
 
 void ASampleMoverCharacter::HandleMoverInteractionInput(FName InteractionType, FName AimingDemoFunction)
@@ -557,6 +638,16 @@ void ASampleMoverCharacter::HandleMoverInteractionInput(FName InteractionType, F
 
 void ASampleMoverCharacter::RequestCharacterInteraction(FName InteractionType)
 {
+    if (!HasAuthority())
+    {
+        if (IsLocallyControlled())
+        {
+            ServerRequestCharacterInteraction(InteractionType);
+        }
+        return;
+    }
+
+    UpdateCharacterInteractionCandidates();
     const auto* Candidates = FindFProperty<FArrayProperty>(GetClass(), TEXT("InteractableActors"));
     if (!Candidates)
     {
@@ -582,11 +673,148 @@ void ASampleMoverCharacter::RequestCharacterInteraction(FName InteractionType)
     ProcessEvent(SelectAnimation, Data);
 }
 
+void ASampleMoverCharacter::ServerRequestCharacterInteraction_Implementation(FName InteractionType)
+{
+    if (!InteractionType.IsNone() && CanReceiveRagdollCharacterInteraction())
+    {
+        RequestCharacterInteraction(InteractionType);
+    }
+}
+
+void ASampleMoverCharacter::ExecuteCharacterInteractionAnimation(const FPoseSearchBlueprintResult& InteractionResult)
+{
+    FSamplePairedInteractionSyncData SyncData;
+    SyncData.SelectedAnim = InteractionResult.SelectedAnim.Get();
+    SyncData.SelectedDatabase = const_cast<UPoseSearchDatabase*>(InteractionResult.SelectedDatabase.Get());
+    SyncData.Role = InteractionResult.Role;
+    SyncData.SelectedTime = InteractionResult.SelectedTime;
+    SyncData.WantedPlayRate = InteractionResult.WantedPlayRate;
+    SyncData.bLoop = InteractionResult.bLoop;
+    SyncData.bIsMirrored = InteractionResult.bIsMirrored;
+    SyncData.bIsContinuingPoseSearch = InteractionResult.bIsContinuingPoseSearch;
+    SyncData.BlendParameters = InteractionResult.BlendParameters;
+    SyncData.RoleIndex = InteractionResult.RoleIndex;
+    SyncData.ActorRootTransforms = InteractionResult.ActorRootTransforms;
+    SyncData.ActorRootBoneTransforms = InteractionResult.ActorRootBoneTransforms;
+
+    SyncData.ParticipantCharacters.Reserve(InteractionResult.AnimContexts.Num());
+    for (const TObjectPtr<const UObject>& ContextObj : InteractionResult.AnimContexts)
+    {
+        const auto* Anim = Cast<UAnimInstance>(ContextObj.Get());
+        ASampleMoverCharacter* Participant = Anim && Anim->GetSkelMeshComponent()
+            ? Cast<ASampleMoverCharacter>(Anim->GetSkelMeshComponent()->GetOwner())
+            : nullptr;
+        SyncData.ParticipantCharacters.Add(Participant);
+    }
+
+    if (HasAuthority() && GetNetMode() != NM_Standalone)
+    {
+        MulticastPlayCharacterInteraction(SyncData);
+    }
+    else
+    {
+        PlayCharacterInteractionLocal(SyncData);
+    }
+}
+
+void ASampleMoverCharacter::MulticastPlayCharacterInteraction_Implementation(const FSamplePairedInteractionSyncData& SyncData)
+{
+    PlayCharacterInteractionLocal(SyncData);
+}
+
+void ASampleMoverCharacter::PlayCharacterInteractionLocal(const FSamplePairedInteractionSyncData& SyncData)
+{
+    FPoseSearchBlueprintResult Reconstructed;
+    Reconstructed.SelectedAnim = SyncData.SelectedAnim.Get();
+    Reconstructed.SelectedDatabase = SyncData.SelectedDatabase.Get();
+    Reconstructed.SelectedTime = SyncData.SelectedTime;
+    Reconstructed.bIsContinuingPoseSearch = SyncData.bIsContinuingPoseSearch;
+    Reconstructed.WantedPlayRate = SyncData.WantedPlayRate;
+    Reconstructed.bLoop = SyncData.bLoop;
+    Reconstructed.bIsMirrored = SyncData.bIsMirrored;
+    Reconstructed.BlendParameters = SyncData.BlendParameters;
+    Reconstructed.bIsInteraction = true;
+    Reconstructed.Role = SyncData.Role;
+    Reconstructed.RoleIndex = SyncData.RoleIndex;
+    Reconstructed.ActorRootTransforms = SyncData.ActorRootTransforms;
+    Reconstructed.ActorRootBoneTransforms = SyncData.ActorRootBoneTransforms;
+
+    Reconstructed.AnimContexts.Reserve(SyncData.ParticipantCharacters.Num());
+    for (const TObjectPtr<ASampleMoverCharacter>& Participant : SyncData.ParticipantCharacters)
+    {
+        const USkeletalMeshComponent* ParticipantMesh = IsValid(Participant.Get())
+            ? SampleMoverInternal::GetRagdollMesh(*Participant) : nullptr;
+        Reconstructed.AnimContexts.Add(ParticipantMesh ? ParticipantMesh->GetAnimInstance() : nullptr);
+    }
+
+    if (const FStructProperty* MmiProp = FindFProperty<FStructProperty>(GetClass(), TEXT("MMI_CurrentResult"));
+        MmiProp && MmiProp->Struct == FPoseSearchBlueprintResult::StaticStruct())
+    {
+        *MmiProp->ContainerPtrToValuePtr<FPoseSearchBlueprintResult>(this) = Reconstructed;
+    }
+
+    auto* Mover = FindComponentByClass<UCharacterMoverComponent>();
+    const auto* InteractionAsset = Cast<UMultiAnimAsset>(SyncData.SelectedAnim.Get());
+    UAnimMontage* Montage = InteractionAsset ? Cast<UAnimMontage>(InteractionAsset->GetAnimationAsset(SyncData.Role)) : nullptr;
+    if (!Mover || !Montage)
+    {
+        EndPairedInteractionCollision();
+        return;
+    }
+
+    if (ActiveInteractionMontageProxy)
+    {
+        ActiveInteractionMontageProxy->OnBlendOut.RemoveDynamic(this, &ASampleMoverCharacter::HandlePairedInteractionMontageEnded);
+        ActiveInteractionMontageProxy->OnInterrupted.RemoveDynamic(this, &ASampleMoverCharacter::HandlePairedInteractionMontageEnded);
+        ActiveInteractionMontageProxy->OnCompleted.RemoveDynamic(this, &ASampleMoverCharacter::HandlePairedInteractionMontageEnded);
+    }
+
+    ActiveInteractionMontageProxy = UPlayMoverMontageCallbackProxy::CreateProxyObjectForPlayMoverMontage(
+        Mover, Montage, FMath::Max(0.01f, SyncData.WantedPlayRate), SyncData.SelectedTime, NAME_None, true);
+    if (ActiveInteractionMontageProxy)
+    {
+        ActiveInteractionMontageProxy->OnBlendOut.AddUniqueDynamic(this, &ASampleMoverCharacter::HandlePairedInteractionMontageEnded);
+        ActiveInteractionMontageProxy->OnInterrupted.AddUniqueDynamic(this, &ASampleMoverCharacter::HandlePairedInteractionMontageEnded);
+        ActiveInteractionMontageProxy->OnCompleted.AddUniqueDynamic(this, &ASampleMoverCharacter::HandlePairedInteractionMontageEnded);
+    }
+    else
+    {
+        EndPairedInteractionCollision();
+    }
+}
+
+void ASampleMoverCharacter::HandlePairedInteractionMontageEnded(FName NotifyName)
+{
+    EndPairedInteractionCollision();
+}
+
 void ASampleMoverCharacter::BeginPairedInteractionCollision(UPrimitiveComponent* PartnerCapsule)
 {
     auto* Partner = PartnerCapsule ? Cast<ASampleMoverCharacter>(PartnerCapsule->GetOwner()) : nullptr;
+    if (!IsValid(Partner) || Partner == this)
+    {
+        return;
+    }
+    if (HasAuthority() && GetNetMode() != NM_Standalone)
+    {
+        MulticastBeginPairedInteractionCollision(Partner);
+    }
+    else
+    {
+        InstallPairedInteractionCollisionLocal(Partner);
+    }
+}
+
+void ASampleMoverCharacter::MulticastBeginPairedInteractionCollision_Implementation(ASampleMoverCharacter* Partner)
+{
+    InstallPairedInteractionCollisionLocal(Partner);
+}
+
+void ASampleMoverCharacter::InstallPairedInteractionCollisionLocal(ASampleMoverCharacter* Partner)
+{
     auto* Capsule = SampleMoverInternal::GetRagdollCapsule(*this);
-    if (!IsValid(Partner) || Partner == this || !Capsule ||
+    auto* PartnerCapsule = IsValid(Partner) ? SampleMoverInternal::GetRagdollCapsule(*Partner) : nullptr;
+    if (!IsValid(Partner) || Partner == this || !Capsule || !PartnerCapsule ||
         PairedInteractions.ContainsByPredicate([Partner](const TSharedPtr<FPairedInteraction>& Pair)
         {
             return Pair->Initiator.Get() == Partner || Pair->Partner.Get() == Partner;
@@ -671,7 +899,7 @@ void ASampleMoverCharacter::BeginRagdollPhysics()
     // Impulses sent by the caller must see simulated bodies before Physics Control ticks.
     Mesh->SetSimulatePhysics(true);
     ApplyRagdollProfile(SampleMoverInternal::RagdollMode);
-    Mover->QueueNextMode(SampleMoverInternal::RagdollMode);
+    QueueAuthoritativeModeTransition(*Mover, *this, SampleMoverInternal::RagdollMode);
     UKismetSystemLibrary::DelayUntilNextFrame(this, FLatentActionInfo(
         0, ConfirmRagdollEntryAction, GET_FUNCTION_NAME_STRING_CHECKED(ASampleMoverCharacter, ConfirmRagdollEntry), this));
 
@@ -683,6 +911,23 @@ void ASampleMoverCharacter::BeginRagdollPhysics()
 bool ASampleMoverCharacter::TryTriggerRagdoll(bool bStopActiveMontages, const FMontageBlendSettings& MontageBlendOut,
     uint8 InjuryState, UAnimMontage* MontageToStop)
 {
+    if (!HasAuthority())
+    {
+        return true;
+    }
+    return TriggerAuthoritativeRagdollWithImpulse(bStopActiveMontages, MontageBlendOut,
+        InjuryState, MontageToStop, FVector::ZeroVector, NAME_None);
+}
+
+bool ASampleMoverCharacter::TriggerAuthoritativeRagdollWithImpulse(bool bStopActiveMontages,
+    const FMontageBlendSettings& MontageBlendOut, uint8 InjuryState, UAnimMontage* MontageToStop,
+    const FVector& HitImpulse, FName HitBoneName)
+{
+    if (!HasAuthority())
+    {
+        return false;
+    }
+
     const FName InjuryName(TEXT("Ragdoll_InjuryState"));
     const auto* InjuryByte = FindFProperty<FByteProperty>(GetClass(), InjuryName);
     const auto* InjuryEnum = FindFProperty<FEnumProperty>(GetClass(), InjuryName);
@@ -695,6 +940,71 @@ bool ASampleMoverCharacter::TryTriggerRagdoll(bool bStopActiveMontages, const FM
         return false;
     }
 
+    uint8 NextSeq = static_cast<uint8>(ReplicatedRagdollState.Sequence + 1);
+    if (NextSeq == 0)
+    {
+        NextSeq = 1;
+    }
+    ReplicatedRagdollState.bActive = true;
+    ReplicatedRagdollState.InjuryState = InjuryState;
+    ReplicatedRagdollState.HitImpulse = HitImpulse;
+    ReplicatedRagdollState.HitBoneName = HitBoneName;
+    ReplicatedRagdollState.Sequence = NextSeq;
+    ForceNetUpdate();
+
+    if (GetNetMode() != NM_Standalone)
+    {
+        LastAppliedRagdollSequence = NextSeq;
+        MulticastApplyRagdollHit(NextSeq, bStopActiveMontages, MontageBlendOut, InjuryState, HitImpulse, HitBoneName);
+        return true;
+    }
+
+    LastAppliedRagdollSequence = NextSeq;
+    return ApplyRagdollTriggerLocal(bStopActiveMontages, MontageBlendOut, InjuryState, MontageToStop, HitImpulse, HitBoneName);
+}
+
+void ASampleMoverCharacter::MulticastApplyRagdollHit_Implementation(uint8 Sequence, bool bStopActiveMontages,
+    FMontageBlendSettings MontageBlendOut, uint8 InjuryState, FVector_NetQuantize100 HitImpulse, FName HitBoneName)
+{
+    if (!HasAuthority() && LastAppliedRagdollSequence == Sequence)
+    {
+        return;
+    }
+    LastAppliedRagdollSequence = Sequence;
+    ApplyRagdollTriggerLocal(bStopActiveMontages, MontageBlendOut, InjuryState, nullptr, HitImpulse, HitBoneName);
+}
+
+void ASampleMoverCharacter::OnRep_ReplicatedRagdollState()
+{
+    if (LastAppliedRagdollSequence == ReplicatedRagdollState.Sequence)
+    {
+        return;
+    }
+    LastAppliedRagdollSequence = ReplicatedRagdollState.Sequence;
+
+    if (ReplicatedRagdollState.bActive)
+    {
+        FMontageBlendSettings BlendSettings;
+        if (const FStructProperty* DefaultBlend = SamplePropertyAccess::FindStructProperty(*this, TEXT("DefaultRagdollMontageBlendOut"));
+            DefaultBlend && DefaultBlend->Struct == FMontageBlendSettings::StaticStruct())
+        {
+            DefaultBlend->CopyCompleteValue(&BlendSettings, DefaultBlend->ContainerPtrToValuePtr<void>(this));
+        }
+        ApplyRagdollTriggerLocal(true, BlendSettings, ReplicatedRagdollState.InjuryState,
+            nullptr, ReplicatedRagdollState.HitImpulse, ReplicatedRagdollState.HitBoneName);
+    }
+    else if (USkeletalMeshComponent* Mesh = SampleMoverInternal::GetRagdollMesh(*this);
+             Mesh && Mesh->IsAnySimulatingPhysics())
+    {
+        RestoreRagdollCapsuleCollision();
+        FinishRagdollPhysicsRecovery();
+    }
+}
+
+bool ASampleMoverCharacter::ApplyRagdollTriggerLocal(bool bStopActiveMontages, const FMontageBlendSettings& MontageBlendOut,
+    uint8 InjuryState, UAnimMontage* MontageToStop, const FVector& HitImpulse, FName HitBoneName)
+{
+    const FName InjuryName(TEXT("Ragdoll_InjuryState"));
     if (bStopActiveMontages)
     {
         if (auto* Mesh = SampleMoverInternal::GetRagdollMesh(*this))
@@ -708,15 +1018,44 @@ bool ASampleMoverCharacter::TryTriggerRagdoll(bool bStopActiveMontages, const FM
 
     SamplePropertyAccess::WriteEnumByte(GetClass(), this, InjuryName, InjuryState);
     BeginRagdollPhysics();
+    if (!HitImpulse.IsNearlyZero())
+    {
+        if (auto* Mesh = SampleMoverInternal::GetRagdollMesh(*this))
+        {
+            Mesh->AddImpulse(HitImpulse, HitBoneName, true);
+        }
+    }
     return true;
+}
+
+void ASampleMoverCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME(ASampleMoverCharacter, ReplicatedRagdollState);
 }
 
 void ASampleMoverCharacter::RequestRagdollRecovery()
 {
+    if (!HasAuthority())
+    {
+        if (IsLocallyControlled())
+        {
+            ServerRequestRagdollRecovery();
+        }
+        else
+        {
+            return;
+        }
+    }
     if (auto* Mover = FindComponentByClass<UCharacterMoverComponent>())
     {
-        Mover->QueueNextMode(TEXT("Walking"));
+        QueueAuthoritativeModeTransition(*Mover, *this, TEXT("Walking"));
     }
+}
+
+void ASampleMoverCharacter::ServerRequestRagdollRecovery_Implementation()
+{
+    RequestRagdollRecovery();
 }
 
 void ASampleMoverCharacter::ApplyRagdollCapsuleCollision()
@@ -778,7 +1117,14 @@ void ASampleMoverCharacter::ApplyRagdollProfile(FName PhysicsProfile)
     }
     if (auto* Physics = FindComponentByClass<UPhysicsControlComponent>())
     {
-        Physics->InvokeControlProfile(PhysicsProfile);
+        if (!Physics->PhysicsControlAsset.IsNull())
+        {
+            Physics->PhysicsControlAsset.LoadSynchronous();
+        }
+        if (Physics->PhysicsControlAsset.IsValid())
+        {
+            Physics->InvokeControlProfile(PhysicsProfile);
+        }
     }
     if (USkeletalMeshComponent* Mesh = SampleMoverInternal::GetRagdollMesh(*this))
     {
@@ -798,6 +1144,10 @@ void ASampleMoverCharacter::ApplyRagdollProfile(FName PhysicsProfile)
 
 void ASampleMoverCharacter::TraceRagdollObstacles()
 {
+    if (!HasAuthority() && !IsLocallyControlled())
+    {
+        return;
+    }
     const USkeletalMeshComponent* Mesh = SampleMoverInternal::GetRagdollMesh(*this);
     if (!Mesh || !GetWorld())
     {
@@ -818,6 +1168,15 @@ void ASampleMoverCharacter::TraceRagdollObstacles()
 
 void ASampleMoverCharacter::HandleMoverRagdollInput()
 {
+    if (!HasAuthority())
+    {
+        if (IsLocallyControlled())
+        {
+            ServerTriggerManualRagdoll();
+        }
+        return;
+    }
+
     UFunction* Trigger = FindFunction(TEXT("TriggerRagdoll"));
     const auto* Stop = Trigger ? FindFProperty<FBoolProperty>(Trigger, TEXT("StopActiveMontages")) : nullptr;
     const auto* Blend = Trigger ? FindFProperty<FStructProperty>(Trigger, TEXT("MontageBlendOut")) : nullptr;
@@ -830,6 +1189,11 @@ void ASampleMoverCharacter::HandleMoverRagdollInput()
         Blend->CopyCompleteValue(Blend->ContainerPtrToValuePtr<void>(Data), DefaultBlend->ContainerPtrToValuePtr<void>(this));
         ProcessEvent(Trigger, Data);
     }
+}
+
+void ASampleMoverCharacter::ServerTriggerManualRagdoll_Implementation()
+{
+    HandleMoverRagdollInput();
 }
 
 void ASampleMoverCharacter::HandleRagdollProfileVariable(FString CVarName)
@@ -868,6 +1232,10 @@ void ASampleMoverCharacter::HandleRagdollContact(UPrimitiveComponent* HitCompone
 
 void ASampleMoverCharacter::ConfirmRagdollEntry()
 {
+    if (!HasAuthority() && !IsLocallyControlled())
+    {
+        return;
+    }
     if (ResolveMovementModeValue() != static_cast<uint8>(SampleMoverInternal::EAuthoredMovementMode::Ragdoll))
     {
         if (const auto* Default = FindFProperty<FNameProperty>(GetClass(), SampleMoverInternal::DefaultRagdollProfile))
