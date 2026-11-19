@@ -1,5 +1,6 @@
 #include "Examples/SampleLocomotorExample.h"
 
+#include "Characters/SamplePawnPushComponent.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "Engine/LocalPlayer.h"
@@ -61,6 +62,7 @@ void ASampleLocomotorController::LookFromGamepad(const FInputActionValue& Value)
 ASampleLocomotorWalker::ASampleLocomotorWalker()
     : InputMapping(FSoftObjectPath(TEXT("/Game/Input/IMC_Sandbox.IMC_Sandbox")))
 {
+    PawnPushComponent = CreateDefaultSubobject<USamplePawnPushComponent>(TEXT("SamplePawnPush"));
 }
 
 void ASampleLocomotorWalker::PossessedBy(AController* NewController)

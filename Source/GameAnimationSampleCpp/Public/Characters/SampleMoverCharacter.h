@@ -7,6 +7,7 @@
 
 class UInputAction;
 class UAudioComponent;
+class USamplePawnPushComponent;
 class USkeletalMeshComponent;
 struct FKey;
 struct FInputActionValue;
@@ -19,6 +20,8 @@ class GAMEANIMATIONSAMPLECPP_API ASampleMoverCharacter : public APawn
     GENERATED_BODY()
 
 public:
+    ASampleMoverCharacter();
+
     /**
      * Builds the world-space sweep used by jump input and the authored traversal query interface.
      * @param Approach Sweep dimensions and direction. Written only for a mode supported by the query.
@@ -549,4 +552,8 @@ private:
 
     UFUNCTION()
     void CompleteRagdollRecoveryCheck();
+
+    /** Resolves mutual pawn-to-pawn collision pushing across players and NPCs. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Sample|Collision", meta = (AllowPrivateAccess = "true"))
+    TObjectPtr<USamplePawnPushComponent> PawnPushComponent;
 };

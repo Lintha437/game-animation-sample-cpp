@@ -6,6 +6,7 @@
 
 class UInputAction;
 class UInputMappingContext;
+class USamplePawnPushComponent;
 struct FInputActionValue;
 
 /** Routes the isolated Locomotor example's authored movement and look actions. */
@@ -61,4 +62,8 @@ protected:
 
 private:
     void InstallLocalMappings();
+
+    /** Resolves mutual pawn-to-pawn collision pushing for colliding walkers. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Sample|Collision", meta = (AllowPrivateAccess = "true"))
+    TObjectPtr<USamplePawnPushComponent> PawnPushComponent;
 };

@@ -4,6 +4,7 @@
 #include "SampleCmcCharacter.generated.h"
 
 class UInputAction;
+class USamplePawnPushComponent;
 struct FInputActionValue;
 struct FSampleTraversalApproach;
 
@@ -320,4 +321,8 @@ private:
 
     /** Reads serialized tuning owned by the subclass. The class also owns the curve. */
     double CalculateDirectionalSpeed(FName SpeedsName, double Fallback, bool bUseStrafeCurve) const;
+
+    /** Resolves mutual pawn-to-pawn collision pushing across players and NPCs. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Sample|Collision", meta = (AllowPrivateAccess = "true"))
+    TObjectPtr<USamplePawnPushComponent> PawnPushComponent;
 };
