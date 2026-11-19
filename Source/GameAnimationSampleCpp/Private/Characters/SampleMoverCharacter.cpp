@@ -1,6 +1,7 @@
 #include "Characters/SampleMoverCharacter.h"
 
 #include "Characters/SampleMoverCharacterInternal.h"
+#include "Characters/SamplePawnPushComponent.h"
 #include "Characters/SamplePawnSetup.h"
 
 #include "AIController.h"
@@ -201,6 +202,11 @@ uint8 ASampleMoverCharacter::ResolveMovementModeValue() const
     const auto* Mover = FindComponentByClass<UCharacterMoverComponent>();
     const auto* Map = FindMovementModeMap(*this);
     return Mover && Map ? ReadMovementModeValue(*this, *Map, Mover->GetMovementModeName()) : 0;
+}
+
+ASampleMoverCharacter::ASampleMoverCharacter()
+{
+    PawnPushComponent = CreateDefaultSubobject<USamplePawnPushComponent>(TEXT("SamplePawnPush"));
 }
 
 void ASampleMoverCharacter::InstallSandboxInputMapping()

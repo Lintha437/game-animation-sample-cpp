@@ -1,5 +1,6 @@
 #include "Characters/SampleCmcCharacter.h"
 
+#include "Characters/SamplePawnPushComponent.h"
 #include "Characters/SamplePawnSetup.h"
 
 #include "Animation/AnimInstance.h"
@@ -91,6 +92,11 @@ ASampleCmcCharacter::ASampleCmcCharacter()
     , StrafeAction(FSoftObjectPath(TEXT("/Game/Input/IA_Strafe.IA_Strafe")))
     , AimAction(FSoftObjectPath(TEXT("/Game/Input/IA_Aim.IA_Aim")))
 {
+    PawnPushComponent = CreateDefaultSubobject<USamplePawnPushComponent>(TEXT("SamplePawnPush"));
+    if (UCapsuleComponent* Capsule = GetCapsuleComponent())
+    {
+        Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+    }
 }
 
 void ASampleCmcCharacter::InstallSandboxInputMapping()
@@ -105,6 +111,10 @@ void ASampleCmcCharacter::ActivateSandboxCamera()
 
 void ASampleCmcCharacter::InitializeCmcRuntime()
 {
+    if (UCapsuleComponent* Capsule = GetCapsuleComponent())
+    {
+        Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+    }
     USampleAnimationTickComponent* PreMovement = nullptr;
     if (const auto* Field = FindFProperty<FObjectPropertyBase>(GetClass(), TEXT("AC_PreCMCTick")))
     {
@@ -319,6 +329,7 @@ void ASampleCmcCharacter::EndCmcRagdoll()
     SetCmcRagdollFlag(false);
     Movement->SetMovementMode(MOVE_Falling);
     Capsule->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+    Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
     SkeletalMesh->SetCollisionObjectType(ECC_Pawn);
     SkeletalMesh->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
     SkeletalMesh->SetAllBodiesSimulatePhysics(false);
