@@ -288,6 +288,7 @@ Set up a separate migrated reference sandbox from the acquired sample if you nee
 - Exercise possession changes and input context changes with keys held. If your project uses multiplayer, implement and test prediction and reconciliation for gait and rotation intent before relying on them.
 - Check Motion Matching selections, traversal failure paths, and retargeted characters under the destination's collision and animation configuration.
 - Exercise interaction rejection and interruption before, during, and after playback. Check that input, movement mode, collision, warp targets, and any claimed slot return to their expected state on loss of possession, actor destruction, and level travel.
+- Verify server-authoritative ragdoll pelvis tracking (`ReplicatedRagdollPelvis`, `MulticastExitRagdoll`, and `ReattachMeshAfterRagdoll`), active pushing resistance caps (`USamplePawnPushComponent::IsActivelyPushingPawn`), and passive collision-driven locomotion (`FSamplePawnPushMotionState`, `ASampleCmcCharacter::GatherCurrentMovement`, and Mover passive input synthesis) across server, autonomous proxy, and simulated proxy roles.
 - Package the representative map and repeat input, asset loading, and performance checks under the target platform budget.
 
 The plugin has no runtime dependency on the sample project or its assets. See [Reference behavior](ReferenceBehavior.md) for remaining equivalence work.

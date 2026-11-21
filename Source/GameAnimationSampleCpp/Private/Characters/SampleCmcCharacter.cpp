@@ -115,6 +115,11 @@ void ASampleCmcCharacter::InitializeCmcRuntime()
     {
         Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
     }
+    if (PawnPushComponent)
+    {
+        GetCharacterMovement()->AddTickPrerequisiteComponent(PawnPushComponent);
+    }
+    GetCharacterMovement()->bRunPhysicsWithNoController = true;
     USampleAnimationTickComponent* PreMovement = nullptr;
     if (const auto* Field = FindFProperty<FObjectPropertyBase>(GetClass(), TEXT("AC_PreCMCTick")))
     {
@@ -126,6 +131,10 @@ void ASampleCmcCharacter::InitializeCmcRuntime()
     }
     if (PreMovement)
     {
+        if (PawnPushComponent)
+        {
+            PreMovement->AddTickPrerequisiteComponent(PawnPushComponent);
+        }
         GetCharacterMovement()->AddTickPrerequisiteComponent(PreMovement);
         PreMovement->BindTick(*this, GET_FUNCTION_NAME_CHECKED(ASampleCmcCharacter, UpdateBeforeCmcTick));
     }
@@ -154,6 +163,23 @@ void ASampleCmcCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
     OnCharacterMovementUpdated.RemoveDynamic(this, &ASampleCmcCharacter::HandleCmcMovementUpdated);
     Super::EndPlay(EndPlayReason);
+}
+
+void ASampleCmcCharacter::GatherCurrentMovement()
+{
+    Super::GatherCurrentMovement();
+
+    FVector PushDir = FVector::ZeroVector;
+    if (HasAuthority() && IsReplicatingMovement() && PawnPushComponent &&
+        PawnPushComponent->IsPassivePushInputActive() && PawnPushComponent->IsBeingPushed(PushDir))
+    {
+        FRepMovement& RepMove = GetReplicatedMovement_Mutable();
+        if (RepMove.Acceleration.IsNearlyZero())
+        {
+            RepMove.bRepAcceleration = true;
+            RepMove.Acceleration = PushDir * CalculateMaxAcceleration();
+        }
+    }
 }
 
 void ASampleCmcCharacter::UpdateSimulatedGroundTransition(FVector OldVelocity)
@@ -581,18 +607,33 @@ int64 ASampleCmcCharacter::SelectGait() const
 
 void ASampleCmcCharacter::UpdateMovementBeforeSimulation()
 {
-    WriteGait(*this, SelectGait());
     UCharacterMovementComponent* Movement = GetCharacterMovement();
+    const bool bHasOwnInput = UKismetMathLibrary::NotEqual_VectorVector(GetPendingMovementInputVector(), FVector::ZeroVector);
+    FVector PushDir = FVector::ZeroVector;
+    const bool bPassivePush = !bHasOwnInput && PawnPushComponent && PawnPushComponent->IsBeingPushed(PushDir)
+        && (Movement->IsMovingOnGround() || Movement->IsFalling());
+    if (PawnPushComponent)
+    {
+        PawnPushComponent->SetPassivePushInputActive(bPassivePush);
+    }
+
+    WriteGait(*this, bPassivePush ? WalkGait : SelectGait());
     Movement->MaxAcceleration = CalculateMaxAcceleration();
     Movement->BrakingDecelerationWalking = CalculateBrakingDeceleration();
     Movement->GroundFriction = CalculateGroundFriction();
     Movement->MaxWalkSpeed = CalculateMaxSpeed();
     Movement->MaxWalkSpeedCrouched = CalculateMaxCrouchSpeed();
+
+    if (bPassivePush)
+    {
+        AddMovementInput(PushDir, 1.0f, true);
+    }
 }
 
 double ASampleCmcCharacter::CalculateBrakingDeceleration() const
 {
-    const bool bHasInput = UKismetMathLibrary::NotEqual_VectorVector(GetPendingMovementInputVector(), FVector::ZeroVector);
+    const bool bHasInput = UKismetMathLibrary::NotEqual_VectorVector(GetPendingMovementInputVector(), FVector::ZeroVector)
+        || (PawnPushComponent && PawnPushComponent->IsPassivePushInputActive());
     return bHasInput ? 500.0 : 2000.0;
 }
 
@@ -622,17 +663,25 @@ void ASampleCmcCharacter::UpdateRotation_PreCMC()
 {
     const bool bUseControllerRotation = ReadInputIntent(*this, StrafeIntent) || ReadInputIntent(*this, AimIntent);
     UCharacterMovementComponent* Movement = GetCharacterMovement();
+    const bool bHasOwnInput = UKismetMathLibrary::NotEqual_VectorVector(GetPendingMovementInputVector(), FVector::ZeroVector);
+    FVector PushDir = FVector::ZeroVector;
+    const bool bPassivePush = !bHasOwnInput && PawnPushComponent && PawnPushComponent->IsBeingPushed(PushDir);
     Movement->bUseControllerDesiredRotation = bUseControllerRotation;
-    Movement->bOrientRotationToMovement = !bUseControllerRotation;
+    Movement->bOrientRotationToMovement = !bUseControllerRotation && !bPassivePush;
     Movement->RotationRate = FRotator(0.0, Movement->IsFalling() ? 200.0 : -1.0, 0.0);
 }
 
 double ASampleCmcCharacter::CalculateMaxAcceleration() const
 {
     const double Speed = GetCharacterMovement()->Velocity.Size2D();
-    return ReadGait(*this) == SprintGait
+    double Accel = ReadGait(*this) == SprintGait
         ? FMath::GetMappedRangeValueClamped(FVector2D(300.0, 700.0), FVector2D(800.0, 300.0), Speed)
         : 800.0;
+    if (PawnPushComponent && PawnPushComponent->IsActivelyPushingPawn())
+    {
+        Accel = FMath::Min(Accel, static_cast<double>(PawnPushComponent->GetPushingAccelerationCap()));
+    }
+    return Accel;
 }
 
 double ASampleCmcCharacter::CalculateGroundFriction() const
@@ -651,14 +700,38 @@ double ASampleCmcCharacter::CalculateMaxSpeed() const
     const int64 Gait = ReadGait(*this);
     const FName SpeedsName = Gait == WalkGait ? WalkSpeeds : Gait == SprintGait ? SprintSpeeds : RunSpeeds;
     const UCharacterMovementComponent* Movement = GetCharacterMovement();
-    return CalculateDirectionalSpeed(SpeedsName, Movement->MaxWalkSpeed, Movement->bUseControllerDesiredRotation);
+    double SpeedLimit = CalculateDirectionalSpeed(SpeedsName, Movement->MaxWalkSpeed, Movement->bUseControllerDesiredRotation);
+    if (PawnPushComponent)
+    {
+        if (PawnPushComponent->IsActivelyPushingPawn())
+        {
+            SpeedLimit = FMath::Min(SpeedLimit, static_cast<double>(PawnPushComponent->GetPushingSpeedCap()));
+        }
+        else if (PawnPushComponent->IsPassivePushInputActive())
+        {
+            SpeedLimit = FMath::Min(SpeedLimit, static_cast<double>(PawnPushComponent->MaxPushSpeed));
+        }
+    }
+    return SpeedLimit;
 }
 
 double ASampleCmcCharacter::CalculateMaxCrouchSpeed() const
 {
     static const FName CrouchSpeeds(TEXT("CrouchSpeeds"));
     const UCharacterMovementComponent* Movement = GetCharacterMovement();
-    return CalculateDirectionalSpeed(CrouchSpeeds, Movement->MaxWalkSpeedCrouched, !Movement->bOrientRotationToMovement);
+    double SpeedLimit = CalculateDirectionalSpeed(CrouchSpeeds, Movement->MaxWalkSpeedCrouched, !Movement->bOrientRotationToMovement);
+    if (PawnPushComponent)
+    {
+        if (PawnPushComponent->IsActivelyPushingPawn())
+        {
+            SpeedLimit = FMath::Min(SpeedLimit, static_cast<double>(PawnPushComponent->GetPushingSpeedCap()));
+        }
+        else if (PawnPushComponent->IsPassivePushInputActive())
+        {
+            SpeedLimit = FMath::Min(SpeedLimit, static_cast<double>(PawnPushComponent->MaxPushSpeed));
+        }
+    }
+    return SpeedLimit;
 }
 
 double ASampleCmcCharacter::CalculateDirectionalSpeed(FName SpeedsName, double Fallback, bool bUseStrafeCurve) const

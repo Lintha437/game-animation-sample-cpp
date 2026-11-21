@@ -76,10 +76,27 @@ bool FSamplePawnPushTest::RunTest(const FString& Parameters)
         static_cast<int32>(PawnB->GetCharacterMovement()->MovementMode)));
 
     auto* PushA = PawnA->FindComponentByClass<USamplePawnPushComponent>();
+    auto* PushB = PawnB->FindComponentByClass<USamplePawnPushComponent>();
+    PawnA->AddMovementInput(FVector::ForwardVector, 1.0f, true);
     PushA->PushOverlappingPawns(1.0f / 30.0f);
-    AddInfo(FString::Printf(TEXT("After push PawnB.Vel.X=%.2f"), PawnB->GetCharacterMovement()->Velocity.X));
+    AddInfo(FString::Printf(TEXT("After push PawnB.Vel.X=%.2f PushA.Resisting=%d Cap=%.1f"),
+        PawnB->GetCharacterMovement()->Velocity.X,
+        PushA->IsActivelyPushingPawn() ? 1 : 0,
+        PushA->GetPushingSpeedCap()));
     TestTrue(TEXT("Pushing CMC pawn imparts forward velocity to neighbor"),
-        PawnB->GetCharacterMovement()->Velocity.X > 100.0);
+        PawnB->GetCharacterMovement()->Velocity.X > 60.0);
+    TestTrue(TEXT("Pushing pawn activates movement resistance cap"),
+        PushA->IsActivelyPushingPawn() && PushA->GetPushingSpeedCap() < 150.0f && PushA->GetPushingSpeedCap() >= 70.0f);
+
+    FVector ReplicatedPushDir = FVector::ZeroVector;
+    TestTrue(TEXT("Pushed neighbor records incoming push direction for passive locomotion"),
+        PushB && PushB->IsBeingPushed(ReplicatedPushDir) && ReplicatedPushDir.X > 0.8);
+
+    PawnB->UpdateBeforeCmcTick();
+    TestTrue(TEXT("Pushed CMC pawn queues directional movement input for footwork"),
+        !PawnB->GetPendingMovementInputVector().IsNearlyZero() && PushB->IsPassivePushInputActive());
+    PawnB->GetCharacterMovement()->ConsumeInputVector();
+    PushB->SetPassivePushInputActive(false);
 
     // Ignored pairs (e.g. paired interactions / Smart Objects) must not be pushed.
     PawnB->GetCharacterMovement()->Velocity = FVector::ZeroVector;

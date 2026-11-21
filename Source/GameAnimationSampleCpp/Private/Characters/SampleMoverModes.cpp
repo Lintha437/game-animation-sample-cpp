@@ -1,10 +1,12 @@
 #include "Characters/SampleMoverModes.h"
 #include "Characters/SampleMoverCharacter.h"
+#include "Characters/SamplePawnPushComponent.h"
 
 #include "Components/SceneComponent.h"
 #include "DefaultMovementSet/CharacterMoverComponent.h"
 #include "DefaultMovementSet/Settings/StanceSettings.h"
 #include "Engine/World.h"
+#include "GameFramework/Pawn.h"
 #include "GameplayTagContainer.h"
 #include "Kismet/BlueprintSpringMathLibrary.h"
 #include "Kismet/KismetSystemLibrary.h"
@@ -226,6 +228,22 @@ void USampleMoverWalkingMode::GenerateWalkMove_Implementation(FMoverTickStartDat
             ? ReadSampleModeNumber(*this, TEXT("SprintAcceleration"), WalkSettings.SprintAcceleration)
             : ReadSampleModeNumber(*this, TEXT("RunAcceleration"), WalkSettings.RunAcceleration));
     Acceleration = ActiveAcceleration;
+    if (const APawn* OwnerPawn = Mover ? Cast<APawn>(Mover->GetOwner()) : nullptr)
+    {
+        if (const USamplePawnPushComponent* PushComp = OwnerPawn->FindComponentByClass<USamplePawnPushComponent>())
+        {
+            FVector PushDir = FVector::ZeroVector;
+            if (PushComp->IsActivelyPushingPawn())
+            {
+                MaxSpeedOverride = FMath::Min(MaxSpeedOverride, static_cast<double>(PushComp->GetPushingSpeedCap()));
+                Acceleration = FMath::Min(Acceleration, static_cast<double>(PushComp->GetPushingAccelerationCap()));
+            }
+            else if (PushComp->IsPassivePushInputActive() || (bIdle && PushComp->IsBeingPushed(PushDir)))
+            {
+                MaxSpeedOverride = FMath::Min(MaxSpeedOverride, static_cast<double>(PushComp->MaxPushSpeed));
+            }
+        }
+    }
     const bool bLandingBrake = bJustLanded || ReadSampleModeFlag(*this, TEXT("JustLanded"));
     Deceleration = bIdle
         ? (bLandingBrake ? 20000.0 : ReadSampleModeNumber(*this, TEXT("StoppingDeceleration"), WalkSettings.StoppingDeceleration))
