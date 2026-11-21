@@ -1,4 +1,5 @@
 #include "Characters/SampleMoverModes.h"
+#include "Characters/SampleMoverCharacter.h"
 
 #include "Components/SceneComponent.h"
 #include "DefaultMovementSet/CharacterMoverComponent.h"
@@ -347,7 +348,25 @@ void USampleMoverRagdollMode::SimulationTick_Implementation(const FSimulationTic
     }
 
     const auto& Command = Params.StartState.InputCmd.InputCollection;
-    const auto* Pelvis = FindSampleRagdollModeTransform(Command);
+    const ASampleMoverCharacter* OwnerCharacter = Params.MovingComps.MoverComponent.IsValid()
+        ? Cast<ASampleMoverCharacter>(Params.MovingComps.MoverComponent->GetOwner())
+        : nullptr;
+
+    FTransform AuthoritativePelvisTransform;
+    const FTransform* Pelvis = FindSampleRagdollModeTransform(Command);
+    if (OwnerCharacter && OwnerCharacter->HasAuthority())
+    {
+        // Keep capsule placement server-authoritative rather than trusting client-simulated pelvis transforms.
+        AuthoritativePelvisTransform = OwnerCharacter->ResolveRagdollTransform();
+        Pelvis = &AuthoritativePelvisTransform;
+    }
+    else if (OwnerCharacter && !OwnerCharacter->HasAuthority() && OwnerCharacter->GetReplicatedRagdollPelvis().bValid)
+    {
+        const FSampleRagdollPelvisState& RepPelvis = OwnerCharacter->GetReplicatedRagdollPelvis();
+        AuthoritativePelvisTransform = FTransform(RepPelvis.Rotation, FVector(RepPelvis.Location));
+        Pelvis = &AuthoritativePelvisTransform;
+    }
+
     const auto* Previous = Params.StartState.SyncState.SyncStateCollection.FindDataByType<FMoverDefaultSyncState>();
     const float DeltaSeconds = Params.TimeStep.StepMs * 0.001f;
     FVector Velocity = FVector::ZeroVector;
@@ -369,7 +388,15 @@ void USampleMoverRagdollMode::SimulationTick_Implementation(const FSimulationTic
         }
 
         const auto* Inputs = Command.FindDataByType<FCharacterDefaultInputs>();
-        const FRotator Facing = Inputs ? Inputs->OrientationIntent.Rotation() : FRotator::ZeroRotator;
+        FRotator Facing = Inputs ? Inputs->OrientationIntent.Rotation() : FRotator::ZeroRotator;
+        if (OwnerCharacter && OwnerCharacter->HasAuthority())
+        {
+            const FVector ServerFacing = OwnerCharacter->ResolveRagdollFacing();
+            if (!ServerFacing.IsNearlyZero())
+            {
+                Facing = ServerFacing.Rotation();
+            }
+        }
         const FVector Delta = Location - Previous->GetLocation_WorldSpace();
         FHitResult MoveHit;
         UMovementUtils::TrySafeMoveAndSlideUpdatedComponentNoMovementRecord(

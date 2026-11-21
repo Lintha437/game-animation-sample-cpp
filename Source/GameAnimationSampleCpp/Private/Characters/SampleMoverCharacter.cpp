@@ -27,6 +27,7 @@
 #include "MoverDataModelTypes.h"
 #include "SmartObjects/SampleSmartObjectInteractionComponent.h"
 #include "StructUtils/UserDefinedStruct.h"
+#include "TimerManager.h"
 #include "Traversal/SampleTraversalClearance.h"
 #include "Traversal/SampleTraversalComponent.h"
 #include "UObject/StructOnScope.h"
@@ -193,6 +194,7 @@ uint8 ASampleMoverCharacter::ResolveMovementModeValue() const
 ASampleMoverCharacter::ASampleMoverCharacter()
 {
     SetReplicates(true);
+    SetNetUpdateFrequency(100.0f);
     PawnPushComponent = CreateDefaultSubobject<USamplePawnPushComponent>(TEXT("SamplePawnPush"));
 }
 
@@ -689,10 +691,11 @@ bool ASampleMoverCharacter::TryMoverTraversal(bool bDrawForDuration)
 void ASampleMoverCharacter::HandleMoverJumpStarted()
 {
     const auto Mode = static_cast<EAuthoredMovementMode>(ResolveMovementModeValue());
-    if (Mode == EAuthoredMovementMode::Ragdoll && FindSnapshot(*this, TEXT("RagdollInputs_PreSim")))
+    if ((Mode == EAuthoredMovementMode::Ragdoll || bLocallyRagdollActive || ReplicatedRagdollState.bActive) &&
+        FindSnapshot(*this, TEXT("RagdollInputs_PreSim")))
     {
         const auto* HasFloor = FindFProperty<FBoolProperty>(GetClass(), TEXT("HasFloor"));
-        if (HasFloor && HasFloor->GetPropertyValue_InContainer(this))
+        if (!HasFloor || HasFloor->GetPropertyValue_InContainer(this))
         {
             RequestRagdollRecovery();
         }
@@ -1216,6 +1219,10 @@ void ASampleMoverCharacter::ClearAirborneCrouch()
 
 void ASampleMoverCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().ClearTimer(SimulatedProxyRagdollExitTimer);
+    }
     EndPairedInteractionCollision();
     if (auto* Variables = GEngine ? GEngine->GetEngineSubsystem<UDataDrivenCVarEngineSubsystem>() : nullptr)
     {
@@ -1240,11 +1247,24 @@ void ASampleMoverCharacter::CustomTeleport(FTransform Transform, bool Offset, bo
 {
     if (Offset)
     {
-        AddActorWorldTransform(Transform);
+        AddActorWorldTransform(Transform, false, nullptr, ETeleportType::TeleportPhysics);
     }
     else
     {
         TeleportTo(Transform.GetLocation(), Transform.Rotator());
+    }
+    if (USkeletalMeshComponent* Mesh = GetRagdollMesh(*this))
+    {
+        if (const UCapsuleComponent* Capsule = GetRagdollCapsule(*this);
+            Capsule && Mesh->GetAttachParent() == Capsule)
+        {
+            Mesh->SetRelativeTransform(AuthoredMeshRelativeTransform, false, nullptr, ETeleportType::TeleportPhysics);
+        }
+        if (Mesh->IsAnySimulatingPhysics())
+        {
+            Mesh->SetAllPhysicsPosition(Mesh->GetComponentLocation());
+            Mesh->SetAllPhysicsLinearVelocity(FVector::ZeroVector);
+        }
     }
     if (auto* Mover = FindComponentByClass<UCharacterMoverComponent>())
     {
