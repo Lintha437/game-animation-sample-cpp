@@ -213,6 +213,10 @@ void ASampleMoverCharacter::InitializeMoverRuntime()
     auto* Mover = FindComponentByClass<UCharacterMoverComponent>();
     if (Mover)
     {
+        if (PawnPushComponent)
+        {
+            Mover->AddTickPrerequisiteComponent(PawnPushComponent);
+        }
         Mover->OnPostFinalize.AddUniqueDynamic(this, &ASampleMoverCharacter::NotifyMoverModeFinalized);
         Mover->OnPreSimulationTick.AddUniqueDynamic(this, &ASampleMoverCharacter::ApplyMoverCrouchInput);
         Mover->OnBasedMovementApplied.AddUniqueDynamic(this, &ASampleMoverCharacter::CaptureBasedMovement);
@@ -800,6 +804,10 @@ void ASampleMoverCharacter::HandleMoverAim(const FInputActionValue& Value)
 
 uint8 ASampleMoverCharacter::ResolveGaitValue() const
 {
+    if (PawnPushComponent && PawnPushComponent->IsPassivePushInputActive())
+    {
+        return MoverGaitWalk;
+    }
     const FStructProperty* Player = FindSnapshot(*this, MoverPlayerInputState);
     if (ReadIntent(Player, *this, MoverSprintIntent))
     {
@@ -912,8 +920,24 @@ FMoverInputCmdContext ASampleMoverCharacter::BuildMoverInputCommand(int32 SimTim
     auto* Input = Defaults->ContainerPtrToValuePtr<FCharacterDefaultInputs>(this);
     UScriptStruct* CustomType = Custom->Struct;
     void* CustomData = Custom->ContainerPtrToValuePtr<void>(this);
+    FVector AuthoredMoveInput =
+        SamplePropertyAccess::InvokeStructResult(*this, TEXT("Get_MoveInput"), FVector::ZeroVector);
+    const FVector QueuedMoveInput = ConsumeMovementInputVector().GetClampedToMaxSize(1.0);
+    if (AuthoredMoveInput.IsNearlyZero() && !QueuedMoveInput.IsNearlyZero())
+    {
+        AuthoredMoveInput = QueuedMoveInput;
+    }
+    const bool bHasAuthoredInput = !AuthoredMoveInput.IsNearlyZero();
+    FVector PassivePushDir = FVector::ZeroVector;
+    const bool bPassivePush = !bHasAuthoredInput && PawnPushComponent &&
+        PawnPushComponent->IsBeingPushed(PassivePushDir) &&
+        static_cast<EAuthoredMovementMode>(ResolveMovementModeValue()) == EAuthoredMovementMode::Grounded;
+    if (PawnPushComponent)
+    {
+        PawnPushComponent->SetPassivePushInputActive(bPassivePush);
+    }
     Input->SetMoveInput(EMoveInputType::DirectionalIntent,
-        SamplePropertyAccess::InvokeStructResult(*this, TEXT("Get_MoveInput"), FVector::ZeroVector));
+        bPassivePush ? PassivePushDir * 0.55 : AuthoredMoveInput);
     Input->ControlRotation = ResolveAimingRotation();
     const auto* Jump = FindFProperty<FBoolProperty>(GetClass(), MoverJumpEdge);
     Input->bIsJumpJustPressed = Jump && Jump->GetPropertyValue_InContainer(this);
@@ -963,7 +987,19 @@ void ASampleMoverCharacter::UpdateCachedMoverInputs()
         const auto* Defaults = FindSnapshot(*this, TEXT("MoverDefaultInputs_PostSim"));
         if (Defaults && Defaults->Struct == FCharacterDefaultInputs::StaticStruct())
         {
-            *Defaults->ContainerPtrToValuePtr<FCharacterDefaultInputs>(this) = *Input;
+            FCharacterDefaultInputs* CachedDefaults = Defaults->ContainerPtrToValuePtr<FCharacterDefaultInputs>(this);
+            *CachedDefaults = *Input;
+            FVector PassivePushDir = FVector::ZeroVector;
+            if (CachedDefaults->GetMoveInput().IsNearlyZero() &&
+                PawnPushComponent && PawnPushComponent->IsBeingPushed(PassivePushDir) &&
+                Mover->GetVelocity().SizeSquared2D() > 100.0)
+            {
+                CachedDefaults->SetMoveInput(EMoveInputType::DirectionalIntent, PassivePushDir * 0.55);
+                if (CachedDefaults->OrientationIntent.IsNearlyZero())
+                {
+                    CachedDefaults->OrientationIntent = GetActorForwardVector();
+                }
+            }
         }
     }
     if (const auto* Custom = FindSnapshot(*this, TEXT("MoverCustomInputs_PostSim")))
@@ -1048,6 +1084,10 @@ FVector ASampleMoverCharacter::ResolveOrientationIntent() const
     switch (static_cast<EAuthoredMovementMode>(ResolveMovementModeValue()))
     {
     case EAuthoredMovementMode::Grounded:
+        if (PawnPushComponent && PawnPushComponent->IsPassivePushInputActive())
+        {
+            return GetActorForwardVector();
+        }
         if (!Input->GetMoveInput().IsNearlyZero())
         {
             return RotationMode == FaceMovement ? Input->GetMoveInput() : AimDirection;

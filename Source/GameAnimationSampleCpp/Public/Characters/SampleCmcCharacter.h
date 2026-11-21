@@ -106,6 +106,9 @@ public:
 
     ASampleCmcCharacter();
 
+    /** Preserves passive collision-push acceleration in replicated movement for simulated proxies. */
+    virtual void GatherCurrentMovement() override;
+
     /**
      * Selects gait and applies movement settings immediately before CMC simulation.
      * Polls Enhanced Input's raw movement actions and updates the serialized gait
