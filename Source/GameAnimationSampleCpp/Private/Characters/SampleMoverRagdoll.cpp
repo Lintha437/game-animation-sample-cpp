@@ -23,6 +23,7 @@
 #include "PhysicsControlComponent.h"
 #include "PoseSearch/MultiAnimAsset.h"
 #include "StructUtils/UserDefinedStruct.h"
+#include "TimerManager.h"
 #include "UObject/StructOnScope.h"
 #include "UserDefinedStructSupport.h"
 #include "Utilities/SampleLogChannels.h"
@@ -123,6 +124,14 @@ void ASampleMoverCharacter::InitializeRagdollRuntime()
     {
         Physics->CreateControlsAndBodyModifiersFromPhysicsControlAsset(Mesh, nullptr, NAME_None);
     }
+    if (Mesh)
+    {
+        if (const UCapsuleComponent* Capsule = SampleMoverInternal::GetRagdollCapsule(*this);
+            Capsule && Mesh->GetAttachParent() == Capsule)
+        {
+            AuthoredMeshRelativeTransform = Mesh->GetRelativeTransform();
+        }
+    }
     RefreshRagdollDefaultProfile();
 }
 
@@ -134,7 +143,8 @@ void ASampleMoverCharacter::UpdateRagdollRuntime()
         Debug->SetPropertyValue_InContainer(this,
             UKismetSystemLibrary::GetConsoleVariableIntValue(TEXT("DDCVar.CharacterPhysics.DrawDebug")));
     }
-    if (ResolveMovementModeValue() == static_cast<uint8>(SampleMoverInternal::EAuthoredMovementMode::Ragdoll))
+    if (bLocallyRagdollActive ||
+        ResolveMovementModeValue() == static_cast<uint8>(SampleMoverInternal::EAuthoredMovementMode::Ragdoll))
     {
         UpdateRagdollBehavior();
     }
@@ -161,14 +171,20 @@ bool ASampleMoverCharacter::TryHandleRagdollModeTransition(FName PreviousMovemen
             ReplicatedRagdollState.bActive = false;
             ReplicatedRagdollState.HitImpulse = FVector::ZeroVector;
             ReplicatedRagdollState.HitBoneName = NAME_None;
+            ReplicatedRagdollPelvis.bValid = false;
+            ReplicatedRagdollPelvis.Location = FVector::ZeroVector;
             if (++ReplicatedRagdollState.Sequence == 0)
             {
                 ++ReplicatedRagdollState.Sequence;
             }
             LastAppliedRagdollSequence = ReplicatedRagdollState.Sequence;
             ForceNetUpdate();
+            if (GetNetMode() != NM_Standalone)
+            {
+                MulticastExitRagdoll(ReplicatedRagdollState.Sequence);
+            }
         }
-        RunMoverRagdollExit();
+        ApplyRagdollExitLocal();
     }
     return true;
 }
@@ -269,9 +285,61 @@ void ASampleMoverCharacter::UpdateRagdollBehavior()
     UpdatePredictedRagdollImpact();
     UpdateRagdollRollForce();
     UpdateRagdollGravity();
-    if (HasAuthority() && !IsPlayerControlled() && FMath::IsNearlyZero(SamplePropertyAccess::ReadNumber(GetClass(), this, TEXT("Ragdoll_Speed")), SettledRagdollSpeed))
+
+    USkeletalMeshComponent* Mesh = SampleMoverInternal::GetRagdollMesh(*this);
+    if (HasAuthority())
     {
-        ScheduleRagdollRecoveryCheck();
+        if (Mesh && Mesh->IsAnySimulatingPhysics())
+        {
+            const FTransform AuthTransform = ResolveRagdollTransform();
+            const FVector PelvisLocation = AuthTransform.GetLocation();
+            ReplicatedRagdollPelvis.Location = PelvisLocation;
+            ReplicatedRagdollPelvis.Rotation = AuthTransform.Rotator();
+            ReplicatedRagdollPelvis.bValid = true;
+            if (GetNetMode() != NM_Standalone &&
+                FVector::DistSquared(PelvisLocation, LastReplicatedPelvisLocation) > FMath::Square(1.0))
+            {
+                LastReplicatedPelvisLocation = PelvisLocation;
+                ForceNetUpdate();
+            }
+        }
+        if (!IsPlayerControlled() && FMath::IsNearlyZero(SamplePropertyAccess::ReadNumber(GetClass(), this, TEXT("Ragdoll_Speed")), SettledRagdollSpeed))
+        {
+            ScheduleRagdollRecoveryCheck();
+        }
+    }
+    else
+    {
+        SyncClientRagdollPhysicsToAuthority();
+    }
+}
+
+void ASampleMoverCharacter::SyncClientRagdollPhysicsToAuthority()
+{
+    if (HasAuthority() || !ReplicatedRagdollPelvis.bValid || !ReplicatedRagdollState.bActive)
+    {
+        return;
+    }
+    USkeletalMeshComponent* Mesh = SampleMoverInternal::GetRagdollMesh(*this);
+    if (!Mesh || !Mesh->IsAnySimulatingPhysics())
+    {
+        return;
+    }
+
+    const FVector TargetPelvis = FVector(ReplicatedRagdollPelvis.Location);
+    const FVector CurrentPelvis = Mesh->GetBoneLocation(TEXT("pelvis"));
+    const FVector Error = TargetPelvis - CurrentPelvis;
+    const double Distance = Error.Size();
+    if (Distance > 140.0)
+    {
+        Mesh->SetAllPhysicsPosition(TargetPelvis);
+        Mesh->SetAllPhysicsLinearVelocity(FVector::ZeroVector);
+    }
+    else if (Distance > 4.0)
+    {
+        const FVector DesiredVel = (Error * 16.0).GetClampedToMaxSize(1400.0);
+        const FVector CurrentVel = Mesh->GetPhysicsLinearVelocity(TEXT("pelvis"));
+        Mesh->AddImpulse((DesiredVel - CurrentVel) * 0.75, TEXT("pelvis"), true);
     }
 }
 
@@ -896,10 +964,15 @@ void ASampleMoverCharacter::BeginRagdollPhysics()
         return;
     }
 
+    GetWorld()->GetTimerManager().ClearTimer(SimulatedProxyRagdollExitTimer);
+    bLocallyRagdollActive = true;
     // Impulses sent by the caller must see simulated bodies before Physics Control ticks.
     Mesh->SetSimulatePhysics(true);
     ApplyRagdollProfile(SampleMoverInternal::RagdollMode);
-    QueueAuthoritativeModeTransition(*Mover, *this, SampleMoverInternal::RagdollMode);
+    if (HasAuthority() || IsLocallyControlled())
+    {
+        QueueAuthoritativeModeTransition(*Mover, *this, SampleMoverInternal::RagdollMode);
+    }
     UKismetSystemLibrary::DelayUntilNextFrame(this, FLatentActionInfo(
         0, ConfirmRagdollEntryAction, GET_FUNCTION_NAME_STRING_CHECKED(ASampleMoverCharacter, ConfirmRagdollEntry), this));
 
@@ -974,9 +1047,32 @@ void ASampleMoverCharacter::MulticastApplyRagdollHit_Implementation(uint8 Sequen
     ApplyRagdollTriggerLocal(bStopActiveMontages, MontageBlendOut, InjuryState, nullptr, HitImpulse, HitBoneName);
 }
 
+void ASampleMoverCharacter::MulticastExitRagdoll_Implementation(uint8 Sequence)
+{
+    if (HasAuthority())
+    {
+        return;
+    }
+    if (LastAppliedRagdollSequence == Sequence && !bLocallyRagdollActive)
+    {
+        return;
+    }
+    LastAppliedRagdollSequence = Sequence;
+
+    const auto* Mover = FindComponentByClass<UCharacterMoverComponent>();
+    if (!IsLocallyControlled() && Mover && Mover->GetMovementModeName() == SampleMoverInternal::RagdollMode && GetWorld())
+    {
+        GetWorld()->GetTimerManager().SetTimer(SimulatedProxyRagdollExitTimer, this,
+            &ASampleMoverCharacter::HandleSimulatedProxyRagdollExitFallback, 0.05f, false);
+        return;
+    }
+    ApplyRagdollExitLocal();
+}
+
 void ASampleMoverCharacter::OnRep_ReplicatedRagdollState()
 {
-    if (LastAppliedRagdollSequence == ReplicatedRagdollState.Sequence)
+    if (LastAppliedRagdollSequence == ReplicatedRagdollState.Sequence &&
+        (!ReplicatedRagdollState.bActive && !bLocallyRagdollActive))
     {
         return;
     }
@@ -993,11 +1089,75 @@ void ASampleMoverCharacter::OnRep_ReplicatedRagdollState()
         ApplyRagdollTriggerLocal(true, BlendSettings, ReplicatedRagdollState.InjuryState,
             nullptr, ReplicatedRagdollState.HitImpulse, ReplicatedRagdollState.HitBoneName);
     }
-    else if (USkeletalMeshComponent* Mesh = SampleMoverInternal::GetRagdollMesh(*this);
-             Mesh && Mesh->IsAnySimulatingPhysics())
+    else
     {
-        RestoreRagdollCapsuleCollision();
+        const auto* Mover = FindComponentByClass<UCharacterMoverComponent>();
+        if (!HasAuthority() && !IsLocallyControlled() && Mover &&
+            Mover->GetMovementModeName() == SampleMoverInternal::RagdollMode && GetWorld())
+        {
+            GetWorld()->GetTimerManager().SetTimer(SimulatedProxyRagdollExitTimer, this,
+                &ASampleMoverCharacter::HandleSimulatedProxyRagdollExitFallback, 0.05f, false);
+            return;
+        }
+        ApplyRagdollExitLocal();
+    }
+}
+
+void ASampleMoverCharacter::HandleSimulatedProxyRagdollExitFallback()
+{
+    if (!ReplicatedRagdollState.bActive)
+    {
+        ApplyRagdollExitLocal();
+    }
+}
+
+void ASampleMoverCharacter::ApplyRagdollExitLocal()
+{
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().ClearTimer(SimulatedProxyRagdollExitTimer);
+    }
+    USkeletalMeshComponent* Mesh = SampleMoverInternal::GetRagdollMesh(*this);
+    const bool bWasSimulating = Mesh && Mesh->IsAnySimulatingPhysics();
+    if (!bLocallyRagdollActive && !bWasSimulating)
+    {
+        return;
+    }
+
+    bLocallyRagdollActive = false;
+    RestoreRagdollCapsuleCollision();
+    if (GetClass()->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(ASampleMoverCharacter, RunMoverRagdollExit)))
+    {
+        RunMoverRagdollExit();
+    }
+    if (Mesh && Mesh->IsAnySimulatingPhysics())
+    {
         FinishRagdollPhysicsRecovery();
+    }
+}
+
+void ASampleMoverCharacter::ReattachMeshAfterRagdoll()
+{
+    USkeletalMeshComponent* Mesh = SampleMoverInternal::GetRagdollMesh(*this);
+    UCapsuleComponent* Capsule = SampleMoverInternal::GetRagdollCapsule(*this);
+    if (!Mesh)
+    {
+        return;
+    }
+
+    if (Mesh->IsAnySimulatingPhysics())
+    {
+        Mesh->SetAllBodiesSimulatePhysics(false);
+        Mesh->SetSimulatePhysics(false);
+        Mesh->PutAllRigidBodiesToSleep();
+    }
+    if (Capsule)
+    {
+        if (Mesh->GetAttachParent() != Capsule)
+        {
+            Mesh->AttachToComponent(Capsule, FAttachmentTransformRules::KeepRelativeTransform);
+        }
+        Mesh->SetRelativeTransform(AuthoredMeshRelativeTransform, false, nullptr, ETeleportType::TeleportPhysics);
     }
 }
 
@@ -1032,6 +1192,7 @@ void ASampleMoverCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME(ASampleMoverCharacter, ReplicatedRagdollState);
+    DOREPLIFETIME(ASampleMoverCharacter, ReplicatedRagdollPelvis);
 }
 
 void ASampleMoverCharacter::RequestRagdollRecovery()
@@ -1055,7 +1216,13 @@ void ASampleMoverCharacter::RequestRagdollRecovery()
 
 void ASampleMoverCharacter::ServerRequestRagdollRecovery_Implementation()
 {
-    RequestRagdollRecovery();
+    const USkeletalMeshComponent* Mesh = SampleMoverInternal::GetRagdollMesh(*this);
+    if (bLocallyRagdollActive || ReplicatedRagdollState.bActive ||
+        (Mesh && Mesh->IsAnySimulatingPhysics()) ||
+        ResolveMovementModeValue() == static_cast<uint8>(SampleMoverInternal::EAuthoredMovementMode::Ragdoll))
+    {
+        RequestRagdollRecovery();
+    }
 }
 
 void ASampleMoverCharacter::ApplyRagdollCapsuleCollision()
@@ -1077,6 +1244,7 @@ void ASampleMoverCharacter::RestoreRagdollCapsuleCollision()
 
 void ASampleMoverCharacter::FinishRagdollPhysicsRecovery()
 {
+    ReattachMeshAfterRagdoll();
     if (auto* Physics = FindComponentByClass<UPhysicsControlComponent>())
     {
         FPhysicsControlData Recovery;
@@ -1238,6 +1406,8 @@ void ASampleMoverCharacter::ConfirmRagdollEntry()
     }
     if (ResolveMovementModeValue() != static_cast<uint8>(SampleMoverInternal::EAuthoredMovementMode::Ragdoll))
     {
+        bLocallyRagdollActive = false;
+        ReattachMeshAfterRagdoll();
         if (const auto* Default = FindFProperty<FNameProperty>(GetClass(), SampleMoverInternal::DefaultRagdollProfile))
         {
             ApplyRagdollProfile(Default->GetPropertyValue_InContainer(this));
@@ -1253,12 +1423,20 @@ void ASampleMoverCharacter::ReleaseRagdollFacing()
 
 void ASampleMoverCharacter::RestoreRagdollDefaultProfile()
 {
-    const auto* Mover = FindComponentByClass<UCharacterMoverComponent>();
-    if (Mover && Mover->GetNextMovementModeName() != SampleMoverInternal::RagdollMode)
+    if (bLocallyRagdollActive)
     {
-        if (const auto* Default = FindFProperty<FNameProperty>(GetClass(), SampleMoverInternal::DefaultRagdollProfile))
-        {
-            ApplyRagdollProfile(Default->GetPropertyValue_InContainer(this));
-        }
+        return;
+    }
+    const auto* Mover = FindComponentByClass<UCharacterMoverComponent>();
+    if ((HasAuthority() || IsLocallyControlled()) && Mover &&
+        Mover->GetMovementModeName() == SampleMoverInternal::RagdollMode)
+    {
+        return;
+    }
+
+    RestoreRagdollCapsuleCollision();
+    if (const auto* Default = FindFProperty<FNameProperty>(GetClass(), SampleMoverInternal::DefaultRagdollProfile))
+    {
+        ApplyRagdollProfile(Default->GetPropertyValue_InContainer(this));
     }
 }

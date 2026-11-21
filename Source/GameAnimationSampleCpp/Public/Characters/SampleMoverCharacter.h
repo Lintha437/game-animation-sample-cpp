@@ -17,6 +17,25 @@ struct FKey;
 struct FInputActionValue;
 struct FSampleTraversalApproach;
 
+/** Authoritative server-replicated ragdoll pelvis transform used to align client ragdoll physics. */
+USTRUCT()
+struct FSampleRagdollPelvisState
+{
+    GENERATED_BODY()
+
+    /** World-space pelvis location maintained by authority during active ragdoll physics. */
+    UPROPERTY()
+    FVector_NetQuantize10 Location = FVector::ZeroVector;
+
+    /** Upright capsule facing rotation derived from server pelvis and spine alignment. */
+    UPROPERTY()
+    FRotator Rotation = FRotator::ZeroRotator;
+
+    /** True while authority holds an active ragdoll physics simulation. */
+    UPROPERTY()
+    bool bValid = false;
+};
+
 /** Replicated authoritative state tracking active ragdoll transitions and hit impulses. */
 USTRUCT()
 struct FSampleRagdollReplicationState
@@ -658,6 +677,12 @@ public:
     /** Returns the latest replicated ragdoll synchronization snapshot. */
     const FSampleRagdollReplicationState& GetReplicatedRagdollState() const { return ReplicatedRagdollState; }
 
+    /** Returns the latest authoritative ragdoll pelvis transform replicated from the server. */
+    const FSampleRagdollPelvisState& GetReplicatedRagdollPelvis() const { return ReplicatedRagdollPelvis; }
+
+    /** Returns true while this pawn is locally executing ragdoll physics prior to stand-up cleanup. */
+    bool IsLocallyRagdollActive() const { return bLocallyRagdollActive; }
+
     /** Returns the number of active paired interaction collision entries tracked on this pawn. */
     int32 GetActivePairedInteractionCount() const { return PairedInteractions.Num(); }
 
@@ -707,6 +732,14 @@ public:
         uint8 InjuryState, FVector_NetQuantize100 HitImpulse, FName HitBoneName);
 
     /**
+     * Broadcasts an authoritative ragdoll exit across all network peers so simulated proxies
+     * always tear down physics and reattach their skeletal mesh cleanly.
+     * @param Sequence Deduplication sequence id matching ReplicatedRagdollState.Sequence.
+     */
+    UFUNCTION(NetMulticast, Reliable)
+    void MulticastExitRagdoll(uint8 Sequence);
+
+    /**
      * Installs capsule ignore rules and skeletal tick dependencies with Partner on all peers.
      * @param Partner Paired participant sharing the active interaction.
      */
@@ -739,19 +772,35 @@ private:
     UPROPERTY(Transient, ReplicatedUsing = OnRep_ReplicatedRagdollState)
     FSampleRagdollReplicationState ReplicatedRagdollState;
 
+    UPROPERTY(Transient, Replicated)
+    FSampleRagdollPelvisState ReplicatedRagdollPelvis;
+
     UPROPERTY(Transient)
     TObjectPtr<UPlayMoverMontageCallbackProxy> ActiveInteractionMontageProxy = nullptr;
 
+    FTransform AuthoredMeshRelativeTransform = FTransform(FRotator(0.0, -90.0, 0.0), FVector(0.0, 0.0, -88.0));
+    FVector LastReplicatedPelvisLocation = FVector::ZeroVector;
+    FTimerHandle SimulatedProxyRagdollExitTimer;
     uint8 LastAppliedRagdollSequence = 0;
+    bool bLocallyRagdollActive = false;
 
     UFUNCTION()
     void OnRep_ReplicatedRagdollState();
+
+    UFUNCTION()
+    void HandleSimulatedProxyRagdollExitFallback();
 
     UFUNCTION()
     void HandlePairedInteractionMontageEnded(FName NotifyName);
 
     bool ApplyRagdollTriggerLocal(bool bStopActiveMontages, const FMontageBlendSettings& MontageBlendOut,
         uint8 InjuryState, UAnimMontage* MontageToStop, const FVector& HitImpulse, FName HitBoneName);
+
+    void ApplyRagdollExitLocal();
+
+    void ReattachMeshAfterRagdoll();
+
+    void SyncClientRagdollPhysicsToAuthority();
 
     void InstallPairedInteractionCollisionLocal(ASampleMoverCharacter* Partner);
 

@@ -63,6 +63,16 @@ bool FSampleRagdollMultiplayerTest::RunTest(const FString& Parameters)
         });
     TestTrue(TEXT("ReplicatedRagdollState registered in GetLifetimeReplicatedProps"), bRegistered);
 
+    const FProperty* PelvisProp = FindFProperty<FStructProperty>(
+        ASampleMoverCharacter::StaticClass(), TEXT("ReplicatedRagdollPelvis"));
+    TestNotNull(TEXT("ReplicatedRagdollPelvis property exists"), PelvisProp);
+    const bool bPelvisRegistered = PelvisProp && LifetimeProps.ContainsByPredicate(
+        [PelvisProp](const FLifetimeProperty& Prop)
+        {
+            return Prop.RepIndex == PelvisProp->RepIndex;
+        });
+    TestTrue(TEXT("ReplicatedRagdollPelvis registered in GetLifetimeReplicatedProps"), bPelvisRegistered);
+
     auto* PartnerCapsule = Partner->FindComponentByClass<UCapsuleComponent>();
     TestNotNull(TEXT("Partner capsule resolved"), PartnerCapsule);
     Initiator->BeginPairedInteractionCollision(PartnerCapsule);
