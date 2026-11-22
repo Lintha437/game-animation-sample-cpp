@@ -96,6 +96,7 @@ MIGRATIONS = (
     "native_animation_notify_instances",
     "native_mover_modes",
     "native_actor_components",
+    "native_audio_acoustics",
 )
 
 
