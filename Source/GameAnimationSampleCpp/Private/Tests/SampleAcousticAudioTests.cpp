@@ -1,5 +1,6 @@
 #include "Audio/SampleAcousticAudioLibrary.h"
 #include "Audio/SampleAcousticAudioSubsystem.h"
+#include "Audio/SampleOrbitAudioEmitter.h"
 
 #include "Components/AudioComponent.h"
 #include "Components/BoxComponent.h"
@@ -37,6 +38,8 @@ bool FSampleAcousticAudioPathTracingTest::RunTest(const FString& Parameters)
         USampleAcousticAudioSubsystem::EvaluateEnvironmentFromRayMetrics(0.85f, 0.90f, 280.0f);
     const FSampleAcousticEnvironmentState LargeHallState =
         USampleAcousticAudioSubsystem::EvaluateEnvironmentFromRayMetrics(0.88f, 0.95f, 1500.0f);
+    const FSampleAcousticEnvironmentState CavernousHallState =
+        USampleAcousticAudioSubsystem::EvaluateEnvironmentFromRayMetrics(0.96f, 1.0f, 2900.0f);
 
     TestTrue(TEXT("Open outdoor space has short dry decay (< 0.65s)"), OpenState.DecayTimeSeconds < 0.65f);
     TestTrue(TEXT("Open outdoor space keeps low reverb wet level (< 0.16)"), OpenState.WetLevel < 0.16f);
@@ -44,6 +47,54 @@ bool FSampleAcousticAudioPathTracingTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Enclosed spaces increase wet reverb over outdoors"), LargeHallState.WetLevel > OpenState.WetLevel + 0.20f);
     TestTrue(TEXT("Small room triggers shorter early reflection delay than large hall"),
         SmallRoomState.ReflectionsDelay < LargeHallState.ReflectionsDelay);
+    TestTrue(TEXT("Cavernous enclosed hall exhibits slower acoustic reflection arrival than medium hall"),
+        CavernousHallState.ReflectionsDelay > LargeHallState.ReflectionsDelay &&
+        CavernousHallState.LateDelay > LargeHallState.LateDelay &&
+        CavernousHallState.DecayTimeSeconds > LargeHallState.DecayTimeSeconds);
+
+    // Verify 1-hop speed-of-sound timing delta and Solid vs Liquid acoustic surface reflection properties.
+    float SolidDelaySec = 0.0f, SolidGain = 0.0f, SolidCutoffHz = 0.0f;
+    float LiquidDelaySec = 0.0f, LiquidGain = 0.0f, LiquidCutoffHz = 0.0f;
+    float SubmergedDelaySec = 0.0f, SubmergedGain = 0.0f, SubmergedCutoffHz = 0.0f;
+
+    USampleAcousticAudioSubsystem::EvaluateSurfaceReflectionResponse(
+        false, false, 0.25f, 2.4f, 1200.0f, 1500.0f, 500.0f,
+        SolidDelaySec, SolidGain, SolidCutoffHz);
+    USampleAcousticAudioSubsystem::EvaluateSurfaceReflectionResponse(
+        true, false, 0.0f, 1.0f, 1200.0f, 1500.0f, 500.0f,
+        LiquidDelaySec, LiquidGain, LiquidCutoffHz);
+    USampleAcousticAudioSubsystem::EvaluateSurfaceReflectionResponse(
+        true, true, 0.0f, 1.0f, 1200.0f, 1500.0f, 500.0f,
+        SubmergedDelaySec, SubmergedGain, SubmergedCutoffHz);
+
+    TestTrue(TEXT("Air-borne reflection arrival delta matches ~343 m/s propagation time ((1200+1500-500)/34300)"),
+        FMath::IsNearlyEqual(SolidDelaySec, 2200.0f / 34300.0f, 0.002f));
+    TestTrue(TEXT("Liquid surface reflection retains higher brightness and reflectivity than concrete solid"),
+        LiquidCutoffHz > SolidCutoffHz + 1000.0f && LiquidGain >= SolidGain);
+    TestTrue(TEXT("Submerged liquid acoustic propagation travels faster with heavy HF damping"),
+        SubmergedDelaySec < LiquidDelaySec * 0.5f && SubmergedCutoffHz < 800.0f);
+
+    // Verify Mass-Law solid wall attenuation vs Rayleigh liquid boundary impedance and viscous absorption.
+    float ThinWoodGain = 0.0f, ThinWoodCutoff = 0.0f;
+    float ThickConcreteGain = 0.0f, ThickConcreteCutoff = 0.0f;
+    float AirWaterCrossGain = 0.0f, AirWaterCrossCutoff = 0.0f;
+    float SameWaterGain = 0.0f, SameWaterCutoff = 0.0f;
+
+    USampleAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
+        400.0f, 4.0f, 0.65f, 1, 0.0f, 0, ThinWoodGain, ThinWoodCutoff);
+    USampleAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
+        400.0f, 90.0f, 2.4f, 1, 0.0f, 0, ThickConcreteGain, ThickConcreteCutoff);
+    USampleAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
+        400.0f, 0.0f, 1.0f, 0, 200.0f, 2, AirWaterCrossGain, AirWaterCrossCutoff);
+    USampleAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
+        400.0f, 0.0f, 1.0f, 0, 400.0f, 0, SameWaterGain, SameWaterCutoff);
+
+    TestTrue(TEXT("Thick dense concrete attenuates more amplitude and highs than thin wood"),
+        ThickConcreteGain < ThinWoodGain && ThickConcreteCutoff < ThinWoodCutoff);
+    TestTrue(TEXT("Air-liquid boundary crossings impose strong impedance reflection loss vs same-medium water"),
+        AirWaterCrossGain < SameWaterGain * 0.25f);
+    TestTrue(TEXT("Liquid propagation heavily filters high frequencies"),
+        SameWaterCutoff < 1000.0f);
 
     // Verify live world multi-ray acoustic path tracing across open sight and blocking geometry.
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
@@ -118,6 +169,24 @@ bool FSampleAcousticAudioPathTracingTest::RunTest(const FString& Parameters)
                 World, DummyWave, NearSourceLoc);
             TestNotNull(TEXT("Spatial helper spawns AudioComponent when audio device is active"), Spawned);
         }
+    }
+
+    // Verify stereo surround orbit emitter circular path kinematics and toggle controls.
+    if (ASampleOrbitAudioEmitter* Emitter = World->SpawnActor<ASampleOrbitAudioEmitter>())
+    {
+        Emitter->OrbitRadius = 400.0f;
+        Emitter->SourceHeightOffset = 140.0f;
+        const FVector Pos0 = Emitter->ComputeOrbitRelativeLocation(0.0f);
+        const FVector Pos90 = Emitter->ComputeOrbitRelativeLocation(90.0f);
+        const FVector Pos180 = Emitter->ComputeOrbitRelativeLocation(180.0f);
+
+        TestTrue(TEXT("Orbit at 0 deg lies on +X at OrbitRadius"), Pos0.Equals(FVector(400.0, 0.0, 140.0), 1.0));
+        TestTrue(TEXT("Orbit at 90 deg lies on +Y at OrbitRadius"), Pos90.Equals(FVector(0.0, 400.0, 140.0), 1.0));
+        TestTrue(TEXT("Orbit at 180 deg lies on -X at OrbitRadius"), Pos180.Equals(FVector(-400.0, 0.0, 140.0), 1.0));
+        Emitter->ToggleOrbitActive();
+        TestFalse(TEXT("ToggleOrbitActive flips active state to false"), Emitter->bIsActive);
+        Emitter->ToggleOrbitActive();
+        TestTrue(TEXT("ToggleOrbitActive flips active state back to true"), Emitter->bIsActive);
     }
 
     return true;

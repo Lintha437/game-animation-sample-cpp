@@ -1,5 +1,6 @@
 #include "Sandbox/SampleSandboxFixtures.h"
 
+#include "Characters/SampleMoverCharacter.h"
 #include "Components/MeshComponent.h"
 #include "Components/DecalComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -221,7 +222,16 @@ void ASampleTeleporterSender::OnTriggerEntered(UPrimitiveComponent* Trigger, AAc
     }
     if (const auto* Arrival = ReadFixtureObject<USceneComponent>(*Destination, TEXT("TeleportPoint")))
     {
-        OtherActor->TeleportTo(Arrival->GetComponentLocation(), OtherActor->GetActorRotation());
+        const FVector TargetLocation = Arrival->GetComponentLocation();
+        const FRotator TargetRotation = OtherActor->GetActorRotation();
+        if (ASampleMoverCharacter* MoverCharacter = Cast<ASampleMoverCharacter>(OtherActor))
+        {
+            MoverCharacter->CustomTeleport(FTransform(TargetRotation, TargetLocation), false, false);
+        }
+        else
+        {
+            OtherActor->TeleportTo(TargetLocation, TargetRotation);
+        }
     }
 }
 
