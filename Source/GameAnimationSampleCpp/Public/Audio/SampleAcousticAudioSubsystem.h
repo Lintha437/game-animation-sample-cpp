@@ -73,6 +73,37 @@ public:
         const TArray<const AActor*>& IgnoredActors);
 
     /**
+     * Computes physical acoustic reflection attenuation, low-pass cutoff, and arrival time delta
+     * for a single source-probe surface hit based on medium sound speed and Solid vs Liquid physics.
+     */
+    static void EvaluateSurfaceReflectionResponse(
+        bool bIsLiquidSurface,
+        bool bSubmergedInLiquid,
+        float Restitution,
+        float MaterialDensity,
+        float SourceToHitCm,
+        float HitToListenerCm,
+        float DirectDistanceCm,
+        float& OutDelaySeconds,
+        float& OutReflectionGain,
+        float& OutLowPassCutoffHz);
+
+    /**
+     * Computes physical obstruction & medium transmission attenuation along an arbitrary propagation segment
+     * using architectural Mass Law (solid barriers), Rayleigh acoustic impedance mismatch (air-liquid interfaces),
+     * viscous liquid absorption, and ISO-inspired air absorption.
+     */
+    static void EvaluateSegmentTransmissionPhysics(
+        float TotalDistanceCm,
+        float SolidThicknessCm,
+        float SolidAverageDensity,
+        int32 SolidBarrierCount,
+        float LiquidPathCm,
+        int32 AirLiquidInterfaceCount,
+        float& OutTransmissionGain,
+        float& OutLowPassCutoffHz);
+
+    /**
      * Registers a 3D audio component for immediate frame-zero and continuous acoustic path-tracing updates.
      * Optionally supplies the component's unoccluded base volume multiplier.
      */
@@ -105,7 +136,8 @@ private:
     {
         bool bHit = false;
         bool bOverhead = false;
-        float EffectivePathCm = 4500.0f;
+        bool bLiquid = false;
+        float EffectivePathCm = 6500.0f;
     };
 
     bool ResolveListenerPose(FVector& OutLocation, FVector& OutForward, AActor*& OutListenerPawn) const;
