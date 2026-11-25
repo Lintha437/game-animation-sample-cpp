@@ -1285,6 +1285,18 @@ double ASampleMoverCharacter::Get_Speed() const
 
 void ASampleMoverCharacter::CustomTeleport(FTransform Transform, bool Offset, bool UpdateInitialTransform)
 {
+    if (auto* Mover = FindComponentByClass<UCharacterMoverComponent>())
+    {
+        Mover->QueueNextMode(TEXT("Falling"));
+    }
+    if (const FStructProperty* Inputs = FindSnapshot(*this, TEXT("MoverDefaultInputs_PreSim"));
+        Inputs && Inputs->Struct == FCharacterDefaultInputs::StaticStruct())
+    {
+        auto* State = Inputs->ContainerPtrToValuePtr<FCharacterDefaultInputs>(this);
+        const FVector Direction = State->OrientationIntent.Rotation().Vector();
+        State->OrientationIntent = Offset ? Transform.GetRotation().RotateVector(Direction)
+            : Transform.GetRotation().GetForwardVector();
+    }
     if (Offset)
     {
         AddActorWorldTransform(Transform, false, nullptr, ETeleportType::TeleportPhysics);
@@ -1305,18 +1317,6 @@ void ASampleMoverCharacter::CustomTeleport(FTransform Transform, bool Offset, bo
             Mesh->SetAllPhysicsPosition(Mesh->GetComponentLocation());
             Mesh->SetAllPhysicsLinearVelocity(FVector::ZeroVector);
         }
-    }
-    if (auto* Mover = FindComponentByClass<UCharacterMoverComponent>())
-    {
-        Mover->QueueNextMode(TEXT("Falling"));
-    }
-    const FStructProperty* Inputs = FindSnapshot(*this, TEXT("MoverDefaultInputs_PreSim"));
-    if (Inputs && Inputs->Struct == FCharacterDefaultInputs::StaticStruct())
-    {
-        auto* State = Inputs->ContainerPtrToValuePtr<FCharacterDefaultInputs>(this);
-        const FVector Direction = State->OrientationIntent.Rotation().Vector();
-        State->OrientationIntent = Offset ? Transform.GetRotation().RotateVector(Direction)
-            : Transform.GetRotation().GetForwardVector();
     }
     if (UpdateInitialTransform)
     {
