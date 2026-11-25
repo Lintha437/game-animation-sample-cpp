@@ -1,8 +1,10 @@
 #include "Sandbox/SampleLevelTeleporter.h"
 
+#include "Components/CapsuleComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/TextRenderComponent.h"
 #include "Engine/World.h"
+#include "GameFramework/Pawn.h"
 #include "Misc/PackageName.h"
 #include "UObject/UnrealType.h"
 
@@ -27,6 +29,10 @@ void ASampleLevelTeleporter::BeginPlay()
     Super::BeginPlay();
     if (UPrimitiveComponent* Trigger = GetAuthoredComponent<UPrimitiveComponent>(*this, TEXT("Trigger")))
     {
+        if (UCapsuleComponent* Capsule = Cast<UCapsuleComponent>(Trigger); Capsule && Capsule->GetUnscaledCapsuleRadius() < 40.0f)
+        {
+            Capsule->SetCapsuleRadius(42.0f);
+        }
         BoundTrigger = Trigger;
         Trigger->OnComponentBeginOverlap.AddUniqueDynamic(this, &ASampleLevelTeleporter::HandleTriggerOverlap);
     }
@@ -63,6 +69,12 @@ void ASampleLevelTeleporter::HandleTriggerOverlap(UPrimitiveComponent* Overlappe
 {
     UWorld* World = GetWorld();
     if (!World || World->IsNetMode(NM_Client) || !IsValid(OtherActor) || !OtherActor->HasAuthority())
+    {
+        return;
+    }
+
+    const APawn* OverlappingPawn = Cast<APawn>(OtherActor);
+    if (World->GetFirstPlayerController() != nullptr && (!OverlappingPawn || !OverlappingPawn->IsPlayerControlled()))
     {
         return;
     }

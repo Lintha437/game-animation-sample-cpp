@@ -1,6 +1,7 @@
 #include "Sandbox/SampleSandboxFixtures.h"
 
 #include "Characters/SampleMoverCharacter.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/MeshComponent.h"
 #include "Components/DecalComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -8,6 +9,8 @@
 #include "Components/TextRenderComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "GameFramework/Controller.h"
+#include "GameFramework/Pawn.h"
 #include "Kismet/KismetMathLibrary.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "LandscapeProxy.h"
@@ -208,6 +211,10 @@ void ASampleTeleporterSender::PostInitializeComponents()
     Super::PostInitializeComponents();
     if (auto* Trigger = ReadFixtureObject<UPrimitiveComponent>(*this, TEXT("Trigger")))
     {
+        if (UCapsuleComponent* Capsule = Cast<UCapsuleComponent>(Trigger); Capsule && Capsule->GetUnscaledCapsuleRadius() < 40.0f)
+        {
+            Capsule->SetCapsuleRadius(42.0f);
+        }
         Trigger->OnComponentBeginOverlap.AddUniqueDynamic(this, &ASampleTeleporterSender::OnTriggerEntered);
     }
 }
@@ -215,15 +222,45 @@ void ASampleTeleporterSender::PostInitializeComponents()
 void ASampleTeleporterSender::OnTriggerEntered(UPrimitiveComponent* Trigger, AActor* OtherActor,
     UPrimitiveComponent* OtherComponent, int32 BodyIndex, bool bFromSweep, const FHitResult& Sweep)
 {
-    const auto* Destination = GetDestination();
-    if (!IsValid(OtherActor) || !IsValid(Destination))
+    if (!HasAuthority())
     {
         return;
     }
+
+    const UWorld* World = GetWorld();
+    const auto* Destination = GetDestination();
+    if (!World || !IsValid(OtherActor) || !IsValid(Destination))
+    {
+        return;
+    }
+
+    // Ignore AI pawns and passive world actors when player controllers exist in live gameplay.
+    APawn* OverlappingPawn = Cast<APawn>(OtherActor);
+    if (World->GetFirstPlayerController() != nullptr)
+    {
+        if (!OverlappingPawn || !OverlappingPawn->IsPlayerControlled())
+        {
+            return;
+        }
+    }
+
+    static TMap<uint32, double> GNextTeleportTimeByActor;
+    const double WorldTime = World->GetTimeSeconds();
+    const uint32 ActorId = OtherActor->GetUniqueID();
+    if (const double* NextAllowed = GNextTeleportTimeByActor.Find(ActorId); NextAllowed && WorldTime < *NextAllowed)
+    {
+        return;
+    }
+    GNextTeleportTimeByActor.Add(ActorId, WorldTime + 0.60);
+
     if (const auto* Arrival = ReadFixtureObject<USceneComponent>(*Destination, TEXT("TeleportPoint")))
     {
         const FVector TargetLocation = Arrival->GetComponentLocation();
-        const FRotator TargetRotation = OtherActor->GetActorRotation();
+        const bool bUseDestRot = Destination->ActorHasTag(TEXT("UseDestinationRotation"));
+        const FRotator TargetRotation = bUseDestRot
+            ? FRotator(0.0, Destination->GetActorRotation().Yaw, 0.0)
+            : OtherActor->GetActorRotation();
+
         if (ASampleMoverCharacter* MoverCharacter = Cast<ASampleMoverCharacter>(OtherActor))
         {
             MoverCharacter->CustomTeleport(FTransform(TargetRotation, TargetLocation), false, false);
@@ -231,6 +268,11 @@ void ASampleTeleporterSender::OnTriggerEntered(UPrimitiveComponent* Trigger, AAc
         else
         {
             OtherActor->TeleportTo(TargetLocation, TargetRotation);
+        }
+
+        if (bUseDestRot && OverlappingPawn && OverlappingPawn->GetController())
+        {
+            OverlappingPawn->GetController()->SetControlRotation(TargetRotation);
         }
     }
 }
