@@ -6,6 +6,8 @@ The default configuration opens the engine Open World template. The local sample
 
 `SampleLocomotion` owns reusable capsule movement intent, the game-thread animation snapshot, and synchronous ledge probes. Its runtime dependencies are Core, CoreUObject, Engine and Enhanced Input. It owns no input contexts, maps or animation packages. The host project owns player input contexts, character presentation, animation graphs and action execution. See the [migration guide](Migration.md) for the integration boundaries.
 
+`AcousticPathTracing` ([plugin README](../Plugins/AcousticPathTracing/README.md)) owns client-side physical acoustic path tracing, Mass-Law/Rayleigh barrier and liquid transmission physics, 1-hop speed-of-sound early reflections, spherical listener reverberation synthesis, and `AOrbitAudioEmitter`. Its runtime dependencies are Core, CoreUObject, Engine, AudioMixer, DeveloperSettings and PhysicsCore, with optional asset overrides configured through `UAcousticAudioSettings` in `Config/DefaultGame.ini`.
+
 The [local sample import](../README.md#local-reference-workspace) adds the sample's configuration and packages to this checkout or an isolated workspace. The project module's `USampleAnimationTickComponent` runs the pre-movement and post-animation dispatch in the two migrated component assets. The portable plugin and remaining authored graphs continue to use the host's input and asset setup. [Reference behavior](ReferenceBehavior.md) records the migration procedure and parity checks.
 
 ## Verification

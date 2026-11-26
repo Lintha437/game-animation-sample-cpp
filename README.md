@@ -32,7 +32,7 @@ If you generated the files from File Explorer, run `./Scripts/GenerateVisualStud
 
 | Solution | Use |
 | --- | --- |
-| `GameAnimSampleCpp.sln` and `GameAnimSampleCpp.slnx` | Open either for C++ work. The `GameAnimSampleCpp` project contains the `GameAnimationSampleCpp` game module and the `SampleLocomotion` plugin sources and tests. |
+| `GameAnimSampleCpp.sln` and `GameAnimSampleCpp.slnx` | Open either for C++ work. The `GameAnimSampleCpp` project contains the `GameAnimationSampleCpp` game module and the `SampleLocomotion` and `AcousticPathTracing` plugin sources and tests. |
 | `Automation_GameAnimSampleCpp.sln` and `Automation_GameAnimSampleCpp.slnx` | Open either to work on the engine's .NET automation scripts, including AutomationUtils and BuildGraph. Use the game solution for the C++ project and native Unreal Automation tests. |
 
 In the game solution, select **Development Editor** and **Win64**, set **GameAnimSampleCpp** as the startup project, and build it before launching the debugger with **F5**. From the same solution, select **Development** and **Win64** for the standalone Game target. Close Unreal Editor before a full rebuild when the Editor has the destination binaries open.
