@@ -2,9 +2,8 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
-#include "SampleOrbitAudioEmitter.generated.h"
+#include "OrbitAudioEmitter.generated.h"
 
-class ASampleLevelButton;
 class UAudioComponent;
 class UPointLightComponent;
 class USceneComponent;
@@ -16,17 +15,18 @@ class UTextRenderComponent;
  * Spatial audio test actor that orbits a visible sound beacon in a horizontal circle around its center.
  *
  * Designed for testing 360-degree binaural HRTF localization and surround continuity around a stationary
- * listener at the center pad. Automatically registers its attached spatial audio component with
- * USampleAcousticAudioSubsystem and supports server-replicated activation toggling via ASampleLevelButton.
+ * listener at the center marker. Automatically registers its attached spatial audio component with
+ * UAcousticAudioSubsystem and optionally binds any actor exposing a zero-parameter ButtonPressed multicast
+ * delegate for server-replicated activation toggling.
  */
 UCLASS(Blueprintable)
-class GAMEANIMATIONSAMPLECPP_API ASampleOrbitAudioEmitter : public AActor
+class ACOUSTICPATHTRACING_API AOrbitAudioEmitter : public AActor
 {
     GENERATED_BODY()
 
 public:
     /** Constructs default scene hierarchy, visual beacon, center label, light, and spatial audio component. */
-    ASampleOrbitAudioEmitter();
+    AOrbitAudioEmitter();
 
     /** Registers property replication for active orbit state across server and connected clients. */
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
@@ -34,53 +34,53 @@ public:
     /** Positions the visual orbit beacon and updates center text whenever constructed or edited. */
     virtual void OnConstruction(const FTransform& Transform) override;
 
-    /** Initializes default sound pool, binds optional level button, and schedules spatial beats on clients. */
+    /** Initializes sound pool and optional materials, binds ToggleButton if valid, and starts client beats. */
     virtual void BeginPlay() override;
 
     /** Advances circular orbit angle and triggers discrete rhythmic spatial audio beats around the center. */
     virtual void Tick(float DeltaSeconds) override;
 
     /** Toggles whether the orbit beacon and spatial sound emission are active (server-authoritative when replicated). */
-    UFUNCTION(BlueprintCallable, Category = "Sample|Audio")
+    UFUNCTION(BlueprintCallable, Category = "Acoustic Audio|Orbit")
     void ToggleOrbitActive();
 
     /** Explicitly sets whether the orbit beacon and spatial sound emission are active. */
-    UFUNCTION(BlueprintCallable, Category = "Sample|Audio")
+    UFUNCTION(BlueprintCallable, Category = "Acoustic Audio|Orbit")
     void SetOrbitActive(bool bActive);
 
-    /** Computes beacon offset relative to actor root for a given orbit angle (degrees). */
+    /** Computes beacon offset relative to actor root for a given orbit angle in degrees. */
     FVector ComputeOrbitRelativeLocation(float AngleDegrees) const;
 
     /** Horizontal orbit radius around the actor origin (cm). */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sample|Orbit Audio", meta = (ClampMin = "50.0", ClampMax = "2500.0"))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Audio|Orbit", meta = (ClampMin = "50.0", ClampMax = "2500.0"))
     float OrbitRadius = 420.0f;
 
     /** Height offset of the orbiting sound beacon above the actor origin (cm). */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sample|Orbit Audio", meta = (ClampMin = "10.0", ClampMax = "800.0"))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Audio|Orbit", meta = (ClampMin = "10.0", ClampMax = "800.0"))
     float SourceHeightOffset = 145.0f;
 
     /** Circular angular velocity in degrees per second (positive = counter-clockwise from top view). */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sample|Orbit Audio", meta = (ClampMin = "-360.0", ClampMax = "360.0"))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Audio|Orbit", meta = (ClampMin = "-360.0", ClampMax = "360.0"))
     float AngularSpeedDegPerSec = 55.0f;
 
     /** Interval between consecutive spatial sound beats emitted by the orbiting beacon (seconds). */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sample|Orbit Audio", meta = (ClampMin = "0.10", ClampMax = "3.0"))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Audio|Orbit", meta = (ClampMin = "0.10", ClampMax = "3.0"))
     float BeatIntervalSeconds = 0.40f;
 
     /** Volume multiplier applied before spatial attenuation and acoustic path tracing. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sample|Orbit Audio", meta = (ClampMin = "0.05", ClampMax = "4.0"))
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Audio|Orbit", meta = (ClampMin = "0.05", ClampMax = "4.0"))
     float BaseVolumeMultiplier = 1.25f;
 
     /** Optional ordered pool of transient SoundBase assets cycled on each beat. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sample|Orbit Audio")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Audio|Orbit")
     TArray<TObjectPtr<USoundBase>> SoundPool;
 
-    /** Optional LevelButton actor whose ButtonPressed event toggles this emitter on/off. */
-    UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "Sample|Orbit Audio")
-    TObjectPtr<ASampleLevelButton> ToggleButton;
+    /** Optional actor whose zero-parameter ButtonPressed multicast delegate toggles this emitter on or off. */
+    UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "Acoustic Audio|Orbit")
+    TObjectPtr<AActor> ToggleButton;
 
     /** Whether the emitter starts active immediately when play begins. */
-    UPROPERTY(EditAnywhere, ReplicatedUsing = OnRep_IsActive, BlueprintReadWrite, Category = "Sample|Orbit Audio")
+    UPROPERTY(EditAnywhere, ReplicatedUsing = OnRep_IsActive, BlueprintReadWrite, Category = "Acoustic Audio|Orbit")
     bool bIsActive = true;
 
 protected:
@@ -88,8 +88,11 @@ protected:
     UFUNCTION()
     void OnRep_IsActive();
 
-    /** Populates SoundPool with default concrete footstep waves when no assets are assigned. */
+    /** Populates SoundPool from UAcousticAudioSettings::DefaultOrbitSoundAssets when no assets are assigned. */
     void PopulateDefaultSoundPoolIfEmpty();
+
+    /** Applies optional beacon and center marker materials configured in UAcousticAudioSettings. */
+    void ApplyConfiguredMaterials();
 
     /** Updates orbiting beacon relative location and tangential orientation from current orbit angle. */
     void ApplyBeaconTransform(float AngleDegrees);

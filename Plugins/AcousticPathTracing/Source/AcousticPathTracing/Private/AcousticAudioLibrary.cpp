@@ -1,6 +1,7 @@
-#include "Audio/SampleAcousticAudioLibrary.h"
+#include "AcousticAudioLibrary.h"
 
-#include "Audio/SampleAcousticAudioSubsystem.h"
+#include "AcousticAudioSettings.h"
+#include "AcousticAudioSubsystem.h"
 #include "Components/AudioComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -20,20 +21,30 @@ namespace
         {
             return NAME_None;
         }
-        static const FName LeftFoot(TEXT("foot_l"));
-        static const FName RightFoot(TEXT("foot_r"));
-        if (const UEnum* SideEnum = FindObject<UEnum>(nullptr, TEXT("/Game/Blueprints/AnimNotifies/E_FoleyEventSide.E_FoleyEventSide")))
+
+        const UAcousticAudioSettings* Settings = GetDefault<UAcousticAudioSettings>();
+        const FName LeftFoot = Settings && !Settings->LeftFootSocketName.IsNone()
+            ? Settings->LeftFootSocketName
+            : FName(TEXT("foot_l"));
+        const FName RightFoot = Settings && !Settings->RightFootSocketName.IsNone()
+            ? Settings->RightFootSocketName
+            : FName(TEXT("foot_r"));
+
+        if (Settings && Settings->FoleySideEnumPath.IsValid())
         {
-            const FString EnumName = SideEnum->GetNameStringByValue(FoleySide);
-            if (EnumName == TEXT("NewEnumerator0") && TargetComponent->DoesSocketExist(LeftFoot))
+            if (const UEnum* SideEnum = LoadObject<UEnum>(nullptr, *Settings->FoleySideEnumPath.ToString()))
             {
-                return LeftFoot;
+                const FString EnumName = SideEnum->GetNameStringByValue(FoleySide);
+                if (EnumName == TEXT("NewEnumerator0") && TargetComponent->DoesSocketExist(LeftFoot))
+                {
+                    return LeftFoot;
+                }
+                if (EnumName == TEXT("NewEnumerator2") && TargetComponent->DoesSocketExist(RightFoot))
+                {
+                    return RightFoot;
+                }
+                return NAME_None;
             }
-            if (EnumName == TEXT("NewEnumerator2") && TargetComponent->DoesSocketExist(RightFoot))
-            {
-                return RightFoot;
-            }
-            return NAME_None;
         }
 
         if (FoleySide == 0 && TargetComponent->DoesSocketExist(LeftFoot))
@@ -64,7 +75,7 @@ namespace
     }
 }
 
-UAudioComponent* USampleAcousticAudioLibrary::PlaySpatialSoundAtLocation(
+UAudioComponent* UAcousticAudioLibrary::PlaySpatialSoundAtLocation(
     const UObject* WorldContextObject,
     USoundBase* Sound,
     FVector Location,
@@ -81,7 +92,7 @@ UAudioComponent* USampleAcousticAudioLibrary::PlaySpatialSoundAtLocation(
         return nullptr;
     }
 
-    USampleAcousticAudioSubsystem* AcousticSubsystem = World->GetSubsystem<USampleAcousticAudioSubsystem>();
+    UAcousticAudioSubsystem* AcousticSubsystem = World->GetSubsystem<UAcousticAudioSubsystem>();
     USoundAttenuation* EffectiveAttenuation = AttenuationOverride
         ? AttenuationOverride
         : (AcousticSubsystem ? AcousticSubsystem->GetAcousticAttenuation() : nullptr);
@@ -109,7 +120,7 @@ UAudioComponent* USampleAcousticAudioLibrary::PlaySpatialSoundAtLocation(
     return AudioComponent;
 }
 
-UAudioComponent* USampleAcousticAudioLibrary::PlaySpatialSoundAttached(
+UAudioComponent* UAcousticAudioLibrary::PlaySpatialSoundAttached(
     USoundBase* Sound,
     USceneComponent* AttachToComponent,
     FName AttachPointName,
@@ -130,7 +141,7 @@ UAudioComponent* USampleAcousticAudioLibrary::PlaySpatialSoundAttached(
         return nullptr;
     }
 
-    USampleAcousticAudioSubsystem* AcousticSubsystem = World->GetSubsystem<USampleAcousticAudioSubsystem>();
+    UAcousticAudioSubsystem* AcousticSubsystem = World->GetSubsystem<UAcousticAudioSubsystem>();
     USoundAttenuation* EffectiveAttenuation = AttenuationOverride
         ? AttenuationOverride
         : (AcousticSubsystem ? AcousticSubsystem->GetAcousticAttenuation() : nullptr);
@@ -161,7 +172,7 @@ UAudioComponent* USampleAcousticAudioLibrary::PlaySpatialSoundAttached(
     return AudioComponent;
 }
 
-UAudioComponent* USampleAcousticAudioLibrary::PlaySpatialFoleyEvent(
+UAudioComponent* UAcousticAudioLibrary::PlaySpatialFoleyEvent(
     AActor* Owner,
     USoundBase* Sound,
     uint8 FoleySide,
@@ -200,7 +211,7 @@ UAudioComponent* USampleAcousticAudioLibrary::PlaySpatialFoleyEvent(
         nullptr);
 }
 
-UAudioComponent* USampleAcousticAudioLibrary::PlaySpatialFoleyFromNotify(
+UAudioComponent* UAcousticAudioLibrary::PlaySpatialFoleyFromNotify(
     USkeletalMeshComponent* MeshComp,
     USoundBase* Sound,
     uint8 FoleySide,
@@ -231,14 +242,17 @@ UAudioComponent* USampleAcousticAudioLibrary::PlaySpatialFoleyFromNotify(
         nullptr);
 }
 
-bool USampleAcousticAudioLibrary::ConfigureDefaultAttenuationAsset(USoundAttenuation* TargetAttenuation)
+bool UAcousticAudioLibrary::ConfigureDefaultAttenuationAsset(USoundAttenuation* TargetAttenuation)
 {
     if (!IsValid(TargetAttenuation))
     {
         return false;
     }
-    USoundSubmixBase* ReverbSubmix = LoadObject<USoundSubmixBase>(nullptr, TEXT("/Game/Audio/Mix/SM_Reverb.SM_Reverb"));
-    USampleAcousticAudioSubsystem::ConfigureAcousticAttenuationSettings(TargetAttenuation->Attenuation, ReverbSubmix);
+    const UAcousticAudioSettings* Settings = GetDefault<UAcousticAudioSettings>();
+    USoundSubmixBase* ReverbSubmix = Settings && !Settings->ReverbSubmixAsset.IsNull()
+        ? Settings->ReverbSubmixAsset.LoadSynchronous()
+        : nullptr;
+    UAcousticAudioSubsystem::ConfigureAcousticAttenuationSettings(TargetAttenuation->Attenuation, ReverbSubmix);
     TargetAttenuation->Modify();
     return true;
 }

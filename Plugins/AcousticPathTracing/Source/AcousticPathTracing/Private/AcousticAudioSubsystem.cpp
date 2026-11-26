@@ -1,5 +1,6 @@
-#include "Audio/SampleAcousticAudioSubsystem.h"
+#include "AcousticAudioSubsystem.h"
 
+#include "AcousticAudioSettings.h"
 #include "AudioDevice.h"
 #include "CollisionQueryParams.h"
 #include "Components/AudioComponent.h"
@@ -20,22 +21,46 @@
 #include "TimerManager.h"
 #include "UObject/UObjectIterator.h"
 
-DEFINE_LOG_CATEGORY_STATIC(LogSampleAcousticAudio, Log, All);
+DEFINE_LOG_CATEGORY_STATIC(LogAcousticAudio, Log, All);
 
 namespace
 {
-    const FName AcousticReverbTag(TEXT("SampleAcousticEnvironment"));
-    const FName AcousticReflectionVoiceTag(TEXT("SampleAcousticReflectionVoice"));
-    constexpr float SpeedOfSoundAirCmPerSec = 34300.0f;
-    constexpr float SpeedOfSoundLiquidCmPerSec = 148000.0f;
-    constexpr float MaxEnvironmentRayCm = 6500.0f;
+    const FName AcousticReverbTag(TEXT("AcousticEnvironment"));
+    const FName AcousticReflectionVoiceTag(TEXT("AcousticReflectionVoice"));
+    constexpr float DefaultSpeedOfSoundAirCmPerSec = 34300.0f;
+    constexpr float DefaultSpeedOfSoundLiquidCmPerSec = 148000.0f;
+    constexpr float DefaultMaxEnvironmentRayCm = 6500.0f;
     constexpr int32 TotalProbeDirections = 26;
     constexpr int32 RaysPerTick = 9;
-    constexpr float MaxAudibleSourceTraceCm = 4200.0f;
+    constexpr float DefaultMaxAudibleSourceTraceCm = 4200.0f;
     constexpr double SourceDiscoverIntervalSec = 0.10;
     constexpr double SourceRetraceIntervalSec = 0.08;
     constexpr double ReflectionDispatchCooldownSec = 0.095;
     constexpr int32 MaxScheduledReflections = 12;
+
+    float GetConfiguredAirSoundSpeedCmPerSec()
+    {
+        const UAcousticAudioSettings* Settings = GetDefault<UAcousticAudioSettings>();
+        return Settings ? FMath::Max(1000.0f, Settings->AirSoundSpeedCmPerSec) : DefaultSpeedOfSoundAirCmPerSec;
+    }
+
+    float GetConfiguredLiquidSoundSpeedCmPerSec()
+    {
+        const UAcousticAudioSettings* Settings = GetDefault<UAcousticAudioSettings>();
+        return Settings ? FMath::Max(1000.0f, Settings->LiquidSoundSpeedCmPerSec) : DefaultSpeedOfSoundLiquidCmPerSec;
+    }
+
+    float GetConfiguredMaxEnvironmentRayCm()
+    {
+        const UAcousticAudioSettings* Settings = GetDefault<UAcousticAudioSettings>();
+        return Settings ? FMath::Max(500.0f, Settings->MaxEnvironmentRayCm) : DefaultMaxEnvironmentRayCm;
+    }
+
+    float GetConfiguredMaxAudibleSourceTraceCm()
+    {
+        const UAcousticAudioSettings* Settings = GetDefault<UAcousticAudioSettings>();
+        return Settings ? FMath::Max(500.0f, Settings->MaxAudibleSourceTraceCm) : DefaultMaxAudibleSourceTraceCm;
+    }
 
     struct FAcousticSubsystemReflectionBookkeeping
     {
@@ -62,7 +87,7 @@ namespace
         TArray<FVector> Directions;
         Directions.Reserve(TotalProbeDirections);
 
-        // Fibonacci sphere biased slightly upward so ceiling/sky openness is sampled cleanly.
+        // Fibonacci sphere biased slightly upward so ceiling and open-sky ratios separate cleanly.
         const float GoldenAngle = PI * (3.0f - FMath::Sqrt(5.0f));
         for (int32 Index = 0; Index < TotalProbeDirections; ++Index)
         {
@@ -77,7 +102,7 @@ namespace
 
     FCollisionQueryParams BuildAcousticTraceParams(const TArray<const AActor*>& IgnoredActors, bool bReturnPhysicalMaterial = true)
     {
-        FCollisionQueryParams Params(SCENE_QUERY_STAT(SampleAcousticTrace), false);
+        FCollisionQueryParams Params(SCENE_QUERY_STAT(AcousticTrace), false);
         Params.bReturnPhysicalMaterial = bReturnPhysicalMaterial;
         for (const AActor* Actor : IgnoredActors)
         {
@@ -166,10 +191,6 @@ namespace
         return false;
     }
 
-    /**
-     * Traces a single acoustic probe from Start to End against both Solid world geometry (via UE5 Visibility
-     * channel + UPhysicalMaterial) and Liquid physics volumes (APhysicsVolume::bWaterVolume via LineTraceComponent).
-     */
     bool TraceAcousticSurfaceProbe(const UWorld& World, const FVector& Start, const FVector& End,
         const FCollisionQueryParams& Params, FHitResult& OutHit, bool& OutIsLiquid, float& OutRestitution, float& OutDensity)
     {
@@ -222,10 +243,6 @@ namespace
         return true;
     }
 
-    /**
-     * Measures solid barriers (exact forward-to-reverse thickness + UPhysicalMaterial density) and
-     * liquid volumes traversed between Start and End, then evaluates physical transmission attenuation.
-     */
     void TraceWorldSegmentTransmission(
         const UWorld& World,
         const FVector& Start,
@@ -248,7 +265,7 @@ namespace
             return;
         }
 
-        // 1. Pair forward (Start->End) and reverse (End->Start) hits on non-pawn components for exact barrier thickness.
+        // Pair forward (Start->End) and reverse (End->Start) hits on non-pawn primitives for barrier thickness.
         TArray<FHitResult> ForwardHits;
         TArray<FHitResult> ReverseHits;
         World.LineTraceMultiByChannel(ForwardHits, Start, End, ECC_Visibility, Params);
@@ -329,7 +346,7 @@ namespace
             }
         }
 
-        // 2. Measure traversed path inside UE5 APhysicsVolume water volumes + air<->liquid boundary crossings.
+        // Measure traversed path inside UE5 water volumes and air<->liquid boundary crossings.
         float VolumeLiquidCm = 0.0f;
         int32 VolumeInterfaces = 0;
         if (World.GetNonDefaultPhysicsVolumeCount() > 0)
@@ -385,7 +402,7 @@ namespace
         OutLiquidPathCm = FMath::Min(TotalDistanceCm, VolumeLiquidCm + LiquidGeometryThicknessCm);
         OutAirLiquidInterfaceCount = VolumeInterfaces + LiquidGeometryInterfaces;
 
-        USampleAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
+        UAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
             TotalDistanceCm,
             SolidThicknessCm,
             AverageSolidDensity,
@@ -396,15 +413,11 @@ namespace
             OutLowPassCutoffHz);
     }
 
-    /**
-     * Emits omnidirectional source probes (no secondary bounces) and evaluates physical sound-speed arrival,
-     * surface material reflection (Solid vs Liquid), and return-path obstruction & medium attenuation.
-     */
     TArray<FEarlyReflectionTap> BuildEarlyReflectionTaps(
         const UWorld& World,
         const FVector& SourceLocation,
         const FVector& ListenerLocation,
-        const FSampleAcousticEnvironmentState& Environment,
+        const FAcousticEnvironmentState& Environment,
         const FCollisionQueryParams& Params)
     {
         TArray<FEarlyReflectionTap> ResultTaps;
@@ -413,6 +426,7 @@ namespace
             return ResultTaps;
         }
 
+        const float MaxRayCm = GetConfiguredMaxEnvironmentRayCm();
         const FVector SourceOrigin = SourceLocation + FVector(0.0, 0.0, 30.0);
         const float DirectDistCm = FMath::Max(30.0f, static_cast<float>((ListenerLocation - SourceOrigin).Size()));
         const bool bSubmerged = IsPointInWaterVolume(World, ListenerLocation) || IsPointInWaterVolume(World, SourceOrigin);
@@ -420,12 +434,12 @@ namespace
         TArray<FVector> ProbeDirs;
         ProbeDirs.Reserve(14);
         const float GoldenAngle = PI * (3.0f - FMath::Sqrt(5.0f));
-        for (int32 i = 0; i < 14; ++i)
+        for (int32 Index = 0; Index < 14; ++Index)
         {
-            const float T = (static_cast<float>(i) + 0.5f) / 14.0f;
+            const float T = (static_cast<float>(Index) + 0.5f) / 14.0f;
             const float Z = FMath::Lerp(-0.55f, 0.92f, T);
             const float RadiusXY = FMath::Sqrt(FMath::Max(0.0f, 1.0f - Z * Z));
-            const float Theta = GoldenAngle * static_cast<float>(i);
+            const float Theta = GoldenAngle * static_cast<float>(Index);
             ProbeDirs.Add(FVector(RadiusXY * FMath::Cos(Theta), RadiusXY * FMath::Sin(Theta), Z).GetSafeNormal());
         }
 
@@ -437,7 +451,7 @@ namespace
             bool bIsLiquid = false;
             float Restitution = 0.25f;
             float Density = 2.4f;
-            if (!TraceAcousticSurfaceProbe(World, SourceOrigin, SourceOrigin + Dir * MaxEnvironmentRayCm, Params, Hit, bIsLiquid, Restitution, Density))
+            if (!TraceAcousticSurfaceProbe(World, SourceOrigin, SourceOrigin + Dir * MaxRayCm, Params, Hit, bIsLiquid, Restitution, Density))
             {
                 continue;
             }
@@ -451,7 +465,7 @@ namespace
             float DelaySeconds = 0.0f;
             float SurfaceGain = 0.0f;
             float SurfaceCutoffHz = 3600.0f;
-            USampleAcousticAudioSubsystem::EvaluateSurfaceReflectionResponse(
+            UAcousticAudioSubsystem::EvaluateSurfaceReflectionResponse(
                 bIsLiquid, bSubmerged, Restitution, Density,
                 Hit.Distance, HitToListenerCm, DirectDistCm,
                 DelaySeconds, SurfaceGain, SurfaceCutoffHz);
@@ -461,7 +475,7 @@ namespace
                 continue;
             }
 
-            // Evaluate medium & solid/liquid barrier obstruction from the reflection hit point back to the listener.
+            // Evaluate medium and solid/liquid barrier obstruction along ReflectionStart -> ListenerLocation.
             float ReturnGain = 1.0f;
             float ReturnCutoffHz = 20000.0f;
             int32 ReturnBarriers = 0;
@@ -471,12 +485,11 @@ namespace
                 World, ReflectionStart, ListenerLocation, Params,
                 ReturnGain, ReturnCutoffHz, ReturnBarriers, ReturnLiquidCm, ReturnInterfaces);
 
-            // Also account for any air/liquid medium damping along the outbound probe leg SourceOrigin -> ReflectionStart.
-            const float OutboundAirLoss = bSubmerged
+            const float OutboundMediumLoss = bSubmerged
                 ? FMath::Exp(-0.00075f * Hit.Distance)
                 : FMath::Exp(-0.00014f * Hit.Distance);
 
-            const float EffectiveGain = SurfaceGain * ReturnGain * OutboundAirLoss;
+            const float EffectiveGain = SurfaceGain * ReturnGain * OutboundMediumLoss;
             if (EffectiveGain < 0.025f)
             {
                 continue;
@@ -530,7 +543,7 @@ namespace
     }
 }
 
-bool USampleAcousticAudioSubsystem::ShouldCreateSubsystem(UObject* Outer) const
+bool UAcousticAudioSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 {
     if (IsRunningDedicatedServer())
     {
@@ -540,7 +553,7 @@ bool USampleAcousticAudioSubsystem::ShouldCreateSubsystem(UObject* Outer) const
     return World && (World->IsGameWorld() || World->WorldType == EWorldType::PIE);
 }
 
-void USampleAcousticAudioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+void UAcousticAudioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
 
@@ -556,7 +569,7 @@ void USampleAcousticAudioSubsystem::Initialize(FSubsystemCollectionBase& Collect
     EnsureAcousticAssetsLoaded();
 }
 
-void USampleAcousticAudioSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+void UAcousticAudioSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 {
     Super::OnWorldBeginPlay(InWorld);
 
@@ -571,7 +584,7 @@ void USampleAcousticAudioSubsystem::OnWorldBeginPlay(UWorld& InWorld)
     ApplyEnvironmentToAudioSystem(1.0f);
 }
 
-void USampleAcousticAudioSubsystem::Deinitialize()
+void UAcousticAudioSubsystem::Deinitialize()
 {
     if (bReverbActivated)
     {
@@ -613,12 +626,12 @@ void USampleAcousticAudioSubsystem::Deinitialize()
     Super::Deinitialize();
 }
 
-TStatId USampleAcousticAudioSubsystem::GetStatId() const
+TStatId UAcousticAudioSubsystem::GetStatId() const
 {
-    RETURN_QUICK_DECLARE_CYCLE_STAT(USampleAcousticAudioSubsystem, STATGROUP_Tickables);
+    RETURN_QUICK_DECLARE_CYCLE_STAT(UAcousticAudioSubsystem, STATGROUP_Tickables);
 }
 
-void USampleAcousticAudioSubsystem::ConfigureAcousticAttenuationSettings(
+void UAcousticAudioSubsystem::ConfigureAcousticAttenuationSettings(
     FSoundAttenuationSettings& InOutSettings,
     USoundSubmixBase* ReverbSubmix)
 {
@@ -684,26 +697,26 @@ void USampleAcousticAudioSubsystem::ConfigureAcousticAttenuationSettings(
     }
 }
 
-FSampleAcousticEnvironmentState USampleAcousticAudioSubsystem::EvaluateEnvironmentFromRayMetrics(
+FAcousticEnvironmentState UAcousticAudioSubsystem::EvaluateEnvironmentFromRayMetrics(
     float EnclosureRatio,
     float CeilingEnclosureRatio,
     float MeanFreePathCm)
 {
-    FSampleAcousticEnvironmentState State;
+    FAcousticEnvironmentState State;
+    const float MaxRayCm = GetConfiguredMaxEnvironmentRayCm();
+    const float AirSpeedCmPerSec = GetConfiguredAirSoundSpeedCmPerSec();
     const float ClampedEnclosure = FMath::Clamp(EnclosureRatio, 0.0f, 1.0f);
     const float ClampedCeiling = FMath::Clamp(CeilingEnclosureRatio, 0.0f, 1.0f);
-    const float ClampedPath = FMath::Clamp(MeanFreePathCm, 120.0f, MaxEnvironmentRayCm);
+    const float ClampedPath = FMath::Clamp(MeanFreePathCm, 120.0f, MaxRayCm);
 
     State.EnclosureRatio = ClampedEnclosure;
     State.CeilingEnclosureRatio = ClampedCeiling;
     State.MeanFreePathCm = ClampedPath;
 
-    // Combine wall + roof enclosure so semi-open courtyards stay crisp while covered halls bloom naturally.
     const float EffectiveEnclosure = FMath::Clamp(ClampedEnclosure * 0.65f + ClampedCeiling * 0.35f, 0.0f, 1.0f);
     const float SizeNormalized = FMath::GetMappedRangeValueClamped(FVector2D(220.0f, 3400.0f), FVector2D(0.0f, 1.0f), ClampedPath);
 
-    // Physical speed-of-sound scaling (~343 m/s): enclosed spacious halls sustain long decay & staggered arrivals.
-    const float RoundTripDelaySeconds = (2.0f * ClampedPath) / SpeedOfSoundAirCmPerSec;
+    const float RoundTripDelaySeconds = (2.0f * ClampedPath) / AirSpeedCmPerSec;
     State.DecayTimeSeconds = FMath::Clamp(0.35f + EffectiveEnclosure * (0.45f + 3.15f * SizeNormalized), 0.35f, 3.80f);
     State.ReflectionsDelay = FMath::Clamp(RoundTripDelaySeconds * FMath::Lerp(0.55f, 1.0f, EffectiveEnclosure), 0.005f, 0.24f);
     State.LateDelay = FMath::Clamp(0.014f + 0.078f * SizeNormalized, 0.012f, 0.10f);
@@ -716,7 +729,7 @@ FSampleAcousticEnvironmentState USampleAcousticAudioSubsystem::EvaluateEnvironme
     return State;
 }
 
-void USampleAcousticAudioSubsystem::EvaluateSurfaceReflectionResponse(
+void UAcousticAudioSubsystem::EvaluateSurfaceReflectionResponse(
     bool bIsLiquidSurface,
     bool bSubmergedInLiquid,
     float Restitution,
@@ -731,25 +744,24 @@ void USampleAcousticAudioSubsystem::EvaluateSurfaceReflectionResponse(
     const float TotalReflectedPathCm = FMath::Max(0.0f, SourceToHitCm) + FMath::Max(0.0f, HitToListenerCm);
     const float SafeDirectCm = FMath::Max(25.0f, DirectDistanceCm);
     const float ExtraPathCm = FMath::Max(0.0f, TotalReflectedPathCm - SafeDirectCm);
-    const float SoundSpeedCmPerSec = bSubmergedInLiquid ? SpeedOfSoundLiquidCmPerSec : SpeedOfSoundAirCmPerSec;
+    const float SoundSpeedCmPerSec = bSubmergedInLiquid
+        ? GetConfiguredLiquidSoundSpeedCmPerSec()
+        : GetConfiguredAirSoundSpeedCmPerSec();
     OutDelaySeconds = ExtraPathCm / SoundSpeedCmPerSec;
 
     const float GeometricSpread = (SafeDirectCm + 180.0f) / (TotalReflectedPathCm + 180.0f);
     if (bSubmergedInLiquid)
     {
-        // Underwater sound propagates rapidly (~1480 m/s) with heavy high-frequency fluid attenuation.
         OutReflectionGain = FMath::Clamp(GeometricSpread * 0.44f, 0.12f, 0.36f);
         OutLowPassCutoffHz = FMath::Clamp(720.0f - (TotalReflectedPathCm * 0.08f), 420.0f, 680.0f);
     }
     else if (bIsLiquidSurface)
     {
-        // Air-to-water boundary creates high acoustic impedance mismatch (~99% specular reflection, bright highs).
         OutReflectionGain = FMath::Clamp(GeometricSpread * 0.48f, 0.12f, 0.38f);
         OutLowPassCutoffHz = FMath::Clamp(7600.0f - (TotalReflectedPathCm * 0.38f), 2600.0f, 7200.0f);
     }
     else
     {
-        // Solid surface reflectivity scales with UE PhysicalMaterial restitution & density.
         const float ClampedRestitution = FMath::Clamp(Restitution, 0.0f, 1.0f);
         const float DensityFactor = FMath::Clamp((MaterialDensity - 0.5f) * 0.12f, 0.0f, 0.16f);
         const float SolidReflectivity = FMath::Clamp(0.32f + ClampedRestitution * 0.14f + DensityFactor, 0.28f, 0.44f);
@@ -759,7 +771,7 @@ void USampleAcousticAudioSubsystem::EvaluateSurfaceReflectionResponse(
     }
 }
 
-void USampleAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
+void UAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
     float TotalDistanceCm,
     float SolidThicknessCm,
     float SolidAverageDensity,
@@ -773,16 +785,13 @@ void USampleAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
     const float ClampedLiquidCm = FMath::Clamp(LiquidPathCm, 0.0f, SafeDistCm);
     const float AirDistCm = FMath::Max(0.0f, SafeDistCm - ClampedLiquidCm);
 
-    // 1. Medium absorption: ISO-inspired bulk air loss + exponential viscous underwater attenuation.
     const float AirMediumGain = FMath::Exp(-0.00014f * AirDistCm);
     const float LiquidMediumGain = FMath::Exp(-0.00090f * ClampedLiquidCm);
 
-    // 2. Rayleigh acoustic impedance mismatch across Air<->Liquid boundaries (T_I = 4*Z1*Z2 / (Z1+Z2)^2).
     const float BoundaryGain = AirLiquidInterfaceCount > 0
         ? FMath::Pow(0.24f, static_cast<float>(FMath::Min(AirLiquidInterfaceCount, 4)))
         : 1.0f;
 
-    // 3. Solid Mass Law transmission: TL ~ 20*log10(1 + pi*f*sigma/Z_air) + viscoelastic internal damping.
     float SolidGain = 1.0f;
     float SolidCutoffHz = 20000.0f;
     if (SolidBarrierCount > 0 && SolidThicknessCm > 0.0f)
@@ -820,14 +829,14 @@ void USampleAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
     OutLowPassCutoffHz = FMath::Min(AirCutoffHz, FMath::Min(LiquidCutoffHz, SolidCutoffHz));
 }
 
-FSampleAcousticSourcePathResult USampleAcousticAudioSubsystem::EvaluateSourceAcousticPath(
+FAcousticSourcePathResult UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
     const UWorld& World,
     const FVector& SourceLocation,
     const FVector& ListenerLocation,
-    const FSampleAcousticEnvironmentState& Environment,
+    const FAcousticEnvironmentState& Environment,
     const TArray<const AActor*>& IgnoredActors)
 {
-    FSampleAcousticSourcePathResult Result;
+    FAcousticSourcePathResult Result;
     Result.bEvaluated = true;
 
     const FVector Delta = ListenerLocation - SourceLocation;
@@ -888,7 +897,6 @@ FSampleAcousticSourcePathResult USampleAcousticAudioSubsystem::EvaluateSourceAco
         }
         Result.DiffractionVisibility = static_cast<float>(ClearPaths) / 4.0f;
 
-        // Combine Solid Mass-Law direct transmission with clear lateral/overhead edge diffraction around finite baffles.
         const float DiffractionGain = Result.DiffractionVisibility * 0.42f;
         Result.TransmissionGain = FMath::Clamp(FMath::Max(SegmentGain, SegmentGain + DiffractionGain * 0.55f), 0.06f, 0.82f);
         const float DiffractedCutoffHz = Result.DiffractionVisibility > 0.0f
@@ -908,7 +916,7 @@ FSampleAcousticSourcePathResult USampleAcousticAudioSubsystem::EvaluateSourceAco
     return Result;
 }
 
-void USampleAcousticAudioSubsystem::EnsureAcousticAssetsLoaded()
+void UAcousticAudioSubsystem::EnsureAcousticAssetsLoaded()
 {
     if (bAssetsInitialized)
     {
@@ -916,17 +924,29 @@ void USampleAcousticAudioSubsystem::EnsureAcousticAssetsLoaded()
     }
     bAssetsInitialized = true;
 
-    ReverbSubmixAsset = LoadObject<USoundSubmixBase>(nullptr, TEXT("/Game/Audio/Mix/SM_Reverb.SM_Reverb"));
-    ReverbPresetAsset = LoadObject<USubmixEffectReverbPreset>(
-        nullptr, TEXT("/Game/Audio/Mix/Effects/SMFX_Reverb_Default.SMFX_Reverb_Default"));
+    const UAcousticAudioSettings* Settings = GetDefault<UAcousticAudioSettings>();
+    if (Settings)
+    {
+        if (!Settings->ReverbSubmixAsset.IsNull())
+        {
+            ReverbSubmixAsset = Settings->ReverbSubmixAsset.LoadSynchronous();
+        }
+        if (!Settings->ReverbPresetAsset.IsNull())
+        {
+            ReverbPresetAsset = Settings->ReverbPresetAsset.LoadSynchronous();
+        }
+        if (!Settings->DefaultAttenuationAsset.IsNull())
+        {
+            DefaultAttenuationAsset = Settings->DefaultAttenuationAsset.LoadSynchronous();
+        }
+    }
+
     if (ReverbPresetAsset && !bHasSavedReverbSettings)
     {
         SavedReverbSettingsSnapshot.SetNumUninitialized(sizeof(FSubmixEffectReverbSettings));
         FMemory::Memcpy(SavedReverbSettingsSnapshot.GetData(), &ReverbPresetAsset->Settings, sizeof(FSubmixEffectReverbSettings));
         bHasSavedReverbSettings = true;
     }
-    DefaultAttenuationAsset = LoadObject<USoundAttenuation>(
-        nullptr, TEXT("/Game/Audio/DefaultAttenuation.DefaultAttenuation"));
 
     if (DefaultAttenuationAsset)
     {
@@ -935,13 +955,13 @@ void USampleAcousticAudioSubsystem::EnsureAcousticAssetsLoaded()
 
     if (!FallbackAttenuation)
     {
-        FallbackAttenuation = NewObject<USoundAttenuation>(this, TEXT("SampleAcousticFallbackAttenuation"));
+        FallbackAttenuation = NewObject<USoundAttenuation>(this, TEXT("AcousticFallbackAttenuation"));
         ConfigureAcousticAttenuationSettings(FallbackAttenuation->Attenuation, ReverbSubmixAsset);
     }
 
     if (!DynamicReverbEffect)
     {
-        DynamicReverbEffect = NewObject<UReverbEffect>(this, TEXT("SampleAcousticDynamicReverb"));
+        DynamicReverbEffect = NewObject<UReverbEffect>(this, TEXT("AcousticDynamicReverb"));
         DynamicReverbEffect->bBypassEarlyReflections = false;
         DynamicReverbEffect->bBypassLateReflections = false;
         DynamicReverbEffect->AirAbsorptionGainHF = 0.992f;
@@ -950,12 +970,12 @@ void USampleAcousticAudioSubsystem::EnsureAcousticAssetsLoaded()
     }
 }
 
-USoundAttenuation* USampleAcousticAudioSubsystem::GetAcousticAttenuation() const
+USoundAttenuation* UAcousticAudioSubsystem::GetAcousticAttenuation() const
 {
     return DefaultAttenuationAsset ? DefaultAttenuationAsset.Get() : FallbackAttenuation.Get();
 }
 
-void USampleAcousticAudioSubsystem::RegisterSpatialAudioComponent(UAudioComponent* AudioComponent, float BaseVolumeOverride)
+void UAcousticAudioSubsystem::RegisterSpatialAudioComponent(UAudioComponent* AudioComponent, float BaseVolumeOverride)
 {
     UWorld* World = GetWorld();
     if (!World || !IsValid(AudioComponent) || World->GetNetMode() == NM_DedicatedServer || IsRunningDedicatedServer())
@@ -1001,7 +1021,7 @@ void USampleAcousticAudioSubsystem::RegisterSpatialAudioComponent(UAudioComponen
     TrackedAudio.Add(Entry);
 }
 
-void USampleAcousticAudioSubsystem::Tick(float DeltaTime)
+void UAcousticAudioSubsystem::Tick(float DeltaTime)
 {
     Super::Tick(DeltaTime);
 
@@ -1043,7 +1063,7 @@ void USampleAcousticAudioSubsystem::Tick(float DeltaTime)
     }
 }
 
-bool USampleAcousticAudioSubsystem::ResolveListenerPose(
+bool UAcousticAudioSubsystem::ResolveListenerPose(
     FVector& OutLocation, FVector& OutForward, AActor*& OutListenerPawn) const
 {
     const UWorld* World = GetWorld();
@@ -1069,7 +1089,7 @@ bool USampleAcousticAudioSubsystem::ResolveListenerPose(
     return false;
 }
 
-void USampleAcousticAudioSubsystem::SampleListenerEnvironment(
+void UAcousticAudioSubsystem::SampleListenerEnvironment(
     float DeltaTime, const FVector& ListenerLocation, const AActor* ListenerPawn)
 {
     const UWorld* World = GetWorld();
@@ -1077,6 +1097,10 @@ void USampleAcousticAudioSubsystem::SampleListenerEnvironment(
     {
         return;
     }
+
+    const float MaxRayCm = GetConfiguredMaxEnvironmentRayCm();
+    const float AirSpeedCmPerSec = GetConfiguredAirSoundSpeedCmPerSec();
+    const float LiquidSpeedCmPerSec = GetConfiguredLiquidSoundSpeedCmPerSec();
 
     TArray<const AActor*> Ignored;
     if (ListenerPawn)
@@ -1092,7 +1116,7 @@ void USampleAcousticAudioSubsystem::SampleListenerEnvironment(
         ++ProbeCursor;
 
         const FVector& Dir = ProbeDirections[Index];
-        const FVector TraceEnd = TraceStart + Dir * MaxEnvironmentRayCm;
+        const FVector TraceEnd = TraceStart + Dir * MaxRayCm;
         FRaySample Sample;
         Sample.bOverhead = Dir.Z > 0.45f;
 
@@ -1110,7 +1134,7 @@ void USampleAcousticAudioSubsystem::SampleListenerEnvironment(
         {
             Sample.bHit = false;
             Sample.bLiquid = false;
-            Sample.EffectivePathCm = MaxEnvironmentRayCm;
+            Sample.EffectivePathCm = MaxRayCm;
         }
 
         ProbeSamples[Index] = Sample;
@@ -1138,7 +1162,7 @@ void USampleAcousticAudioSubsystem::SampleListenerEnvironment(
         }
         else
         {
-            SumPathCm += MaxEnvironmentRayCm * 0.65f;
+            SumPathCm += MaxRayCm * 0.65f;
         }
 
         if (Sample.bOverhead)
@@ -1163,26 +1187,23 @@ void USampleAcousticAudioSubsystem::SampleListenerEnvironment(
     const bool bSubmerged = IsPointInWaterVolume(*World, ListenerLocation);
     if (bSubmerged)
     {
-        // Underwater sound immersion dampens highs heavily while retaining long fluid tail.
         TargetEnvironment.GainHF = 0.16f;
         TargetEnvironment.DecayTimeSeconds = FMath::Max(TargetEnvironment.DecayTimeSeconds, 1.85f);
         TargetEnvironment.WetLevel = FMath::Clamp(TargetEnvironment.WetLevel + 0.25f, 0.35f, 0.72f);
     }
     else if (LiquidFraction > 0.05f)
     {
-        // Specular liquid boundary reflections preserve brightness and tighten flutter diffusion.
         TargetEnvironment.GainHF = FMath::Clamp(TargetEnvironment.GainHF + LiquidFraction * 0.22f, 0.24f, 0.92f);
         TargetEnvironment.Diffusion = FMath::Clamp(TargetEnvironment.Diffusion - LiquidFraction * 0.18f, 0.25f, 0.90f);
     }
 
-    // Incorporate directional arrival-time spread (asymmetric wall distances divided by sound speed) into early/late stagger.
     if (HitPaths.Num() >= 4)
     {
         HitPaths.Sort();
         const float P25Cm = HitPaths[HitPaths.Num() / 4];
         const float P75Cm = HitPaths[(HitPaths.Num() * 3) / 4];
         const float SpreadCm = FMath::Max(0.0f, P75Cm - P25Cm);
-        const float SoundSpeedCmPerSec = bSubmerged ? SpeedOfSoundLiquidCmPerSec : SpeedOfSoundAirCmPerSec;
+        const float SoundSpeedCmPerSec = bSubmerged ? LiquidSpeedCmPerSec : AirSpeedCmPerSec;
         const float SpreadDelaySec = (2.0f * SpreadCm) / SoundSpeedCmPerSec;
         const float EarlyRoundTripSec = (2.0f * P25Cm) / SoundSpeedCmPerSec;
 
@@ -1209,7 +1230,7 @@ void USampleAcousticAudioSubsystem::SampleListenerEnvironment(
     CurrentEnvironment.GainHF = FMath::FInterpTo(CurrentEnvironment.GainHF, TargetEnvironment.GainHF, DeltaTime, InterpSpeed);
 }
 
-void USampleAcousticAudioSubsystem::ApplyEnvironmentToAudioSystem(float DeltaTime)
+void UAcousticAudioSubsystem::ApplyEnvironmentToAudioSystem(float DeltaTime)
 {
     if (ReverbPresetAsset)
     {
@@ -1259,7 +1280,7 @@ void USampleAcousticAudioSubsystem::ApplyEnvironmentToAudioSystem(float DeltaTim
     }
 }
 
-void USampleAcousticAudioSubsystem::DiscoverWorldAudioComponents()
+void UAcousticAudioSubsystem::DiscoverWorldAudioComponents()
 {
     const UWorld* World = GetWorld();
     if (!World)
@@ -1278,7 +1299,7 @@ void USampleAcousticAudioSubsystem::DiscoverWorldAudioComponents()
     }
 }
 
-bool USampleAcousticAudioSubsystem::ShouldManageAudioComponent(
+bool UAcousticAudioSubsystem::ShouldManageAudioComponent(
     const UAudioComponent& AudioComponent, const UWorld& World, bool bRequirePlaying)
 {
     if (AudioComponent.GetWorld() != &World || AudioComponent.bIsUISound || !AudioComponent.bAllowSpatialization)
@@ -1300,15 +1321,22 @@ bool USampleAcousticAudioSubsystem::ShouldManageAudioComponent(
         return false;
     }
 
-    const FString SoundPath = Sound->GetPathName();
-    if (SoundPath.Contains(TEXT("/Audio/Ambient/")))
+    const UAcousticAudioSettings* Settings = GetDefault<UAcousticAudioSettings>();
+    if (Settings && !Settings->AmbientExclusionPathFragments.IsEmpty())
     {
-        return false;
+        const FString SoundPath = Sound->GetPathName();
+        for (const FString& Fragment : Settings->AmbientExclusionPathFragments)
+        {
+            if (!Fragment.IsEmpty() && SoundPath.Contains(Fragment))
+            {
+                return false;
+            }
+        }
     }
     return true;
 }
 
-void USampleAcousticAudioSubsystem::UpdateTrackedAudioComponent(
+void UAcousticAudioSubsystem::UpdateTrackedAudioComponent(
     FTrackedAudioEntry& Entry,
     const FVector& ListenerLocation,
     const AActor* ListenerPawn,
@@ -1329,9 +1357,10 @@ void USampleAcousticAudioSubsystem::UpdateTrackedAudioComponent(
     }
     Entry.LastTraceTime = WorldTime;
 
+    const float MaxTraceCm = GetConfiguredMaxAudibleSourceTraceCm();
     const FVector SourceLocation = Comp->GetComponentLocation();
     const double DistSq = FVector::DistSquared(SourceLocation, ListenerLocation);
-    if (DistSq > FMath::Square(MaxAudibleSourceTraceCm))
+    if (DistSq > FMath::Square(MaxTraceCm))
     {
         Comp->SetVolumeMultiplier(0.0f);
         Comp->bEnableLowPassFilter = true;
@@ -1351,7 +1380,7 @@ void USampleAcousticAudioSubsystem::UpdateTrackedAudioComponent(
         Ignored.Add(Owner);
     }
 
-    const FSampleAcousticSourcePathResult Path = EvaluateSourceAcousticPath(
+    const FAcousticSourcePathResult Path = EvaluateSourceAcousticPath(
         *World, SourceLocation, ListenerLocation, CurrentEnvironment, Ignored);
 
     const float InterpAlpha = bForceImmediate ? 1.0f : FMath::Clamp(DeltaTime * 12.0f, 0.25f, 1.0f);
@@ -1394,7 +1423,7 @@ void USampleAcousticAudioSubsystem::UpdateTrackedAudioComponent(
                     Bookkeeping.LastReflectionDispatchTime = WorldTime;
                     Bookkeeping.ActiveReflectionTimers.RemoveAll([](const FTimerHandle& H) { return !H.IsValid(); });
 
-                    TWeakObjectPtr<USampleAcousticAudioSubsystem> WeakSub(this);
+                    TWeakObjectPtr<UAcousticAudioSubsystem> WeakSub(this);
                     TWeakObjectPtr<UWorld> WeakWorld(World);
                     TWeakObjectPtr<USoundBase> WeakSound(Comp->Sound);
                     TWeakObjectPtr<USoundAttenuation> WeakAtten(GetAcousticAttenuation());
@@ -1418,7 +1447,7 @@ void USampleAcousticAudioSubsystem::UpdateTrackedAudioComponent(
                                     {
                                         State->ActiveScheduledCount = FMath::Max(0, State->ActiveScheduledCount - 1);
                                     }
-                                    USampleAcousticAudioSubsystem* Sub = WeakSub.Get();
+                                    UAcousticAudioSubsystem* Sub = WeakSub.Get();
                                     UWorld* TargetWorld = WeakWorld.Get();
                                     USoundBase* SoundObj = WeakSound.Get();
                                     if (!IsValid(Sub) || !IsValid(TargetWorld) || TargetWorld->bIsTearingDown || !IsValid(SoundObj))

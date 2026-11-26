@@ -1,6 +1,7 @@
-#include "Audio/SampleOrbitAudioEmitter.h"
+#include "OrbitAudioEmitter.h"
 
-#include "Audio/SampleAcousticAudioSubsystem.h"
+#include "AcousticAudioSettings.h"
+#include "AcousticAudioSubsystem.h"
 #include "Components/AudioComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SceneComponent.h"
@@ -10,12 +11,11 @@
 #include "Engine/World.h"
 #include "Materials/MaterialInterface.h"
 #include "Net/UnrealNetwork.h"
-#include "Sandbox/SampleSandboxFixtures.h"
 #include "Sound/SoundBase.h"
 #include "UObject/ConstructorHelpers.h"
 #include "UObject/UnrealType.h"
 
-ASampleOrbitAudioEmitter::ASampleOrbitAudioEmitter()
+AOrbitAudioEmitter::AOrbitAudioEmitter()
 {
     PrimaryActorTick.bCanEverTick = true;
     bReplicates = true;
@@ -37,7 +37,7 @@ ASampleOrbitAudioEmitter::ASampleOrbitAudioEmitter()
     CenterLabel->SetVerticalAlignment(EVerticalTextAligment::EVRTA_TextCenter);
     CenterLabel->SetWorldSize(28.0f);
     CenterLabel->SetTextRenderColor(FColor(90, 220, 255));
-    CenterLabel->SetText(NSLOCTEXT("SampleOrbitAudio", "CenterLabel", "Stereo Surround\r\nStand Here"));
+    CenterLabel->SetText(NSLOCTEXT("AcousticOrbitAudio", "CenterLabel", "Stereo Surround\r\nStand Here"));
 
     OrbitBeaconMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("OrbitBeaconMesh"));
     OrbitBeaconMesh->SetupAttachment(SceneRoot);
@@ -69,29 +69,15 @@ ASampleOrbitAudioEmitter::ASampleOrbitAudioEmitter()
     {
         CenterMarkerMesh->SetStaticMesh(CylinderMesh.Object);
     }
-
-    static ConstructorHelpers::FObjectFinder<UMaterialInterface> BeaconMat(
-        TEXT("/Game/Levels/LevelPrototyping/Materials/MI_Solid_Blue.MI_Solid_Blue"));
-    if (BeaconMat.Succeeded())
-    {
-        OrbitBeaconMesh->SetMaterial(0, BeaconMat.Object);
-    }
-
-    static ConstructorHelpers::FObjectFinder<UMaterialInterface> CenterMat(
-        TEXT("/Game/Levels/LevelPrototyping/Materials/MI_Transparent_Green.MI_Transparent_Green"));
-    if (CenterMat.Succeeded())
-    {
-        CenterMarkerMesh->SetMaterial(0, CenterMat.Object);
-    }
 }
 
-void ASampleOrbitAudioEmitter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+void AOrbitAudioEmitter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-    DOREPLIFETIME(ASampleOrbitAudioEmitter, bIsActive);
+    DOREPLIFETIME(AOrbitAudioEmitter, bIsActive);
 }
 
-FVector ASampleOrbitAudioEmitter::ComputeOrbitRelativeLocation(float AngleDegrees) const
+FVector AOrbitAudioEmitter::ComputeOrbitRelativeLocation(float AngleDegrees) const
 {
     const float AngleRad = FMath::DegreesToRadians(AngleDegrees);
     return FVector(
@@ -100,17 +86,19 @@ FVector ASampleOrbitAudioEmitter::ComputeOrbitRelativeLocation(float AngleDegree
         SourceHeightOffset);
 }
 
-void ASampleOrbitAudioEmitter::OnConstruction(const FTransform& Transform)
+void AOrbitAudioEmitter::OnConstruction(const FTransform& Transform)
 {
     Super::OnConstruction(Transform);
+    ApplyConfiguredMaterials();
     ApplyBeaconTransform(CurrentAngleDegrees);
     UpdateVisualIndicators();
 }
 
-void ASampleOrbitAudioEmitter::BeginPlay()
+void AOrbitAudioEmitter::BeginPlay()
 {
     Super::BeginPlay();
 
+    ApplyConfiguredMaterials();
     PopulateDefaultSoundPoolIfEmpty();
     ApplyBeaconTransform(CurrentAngleDegrees);
     UpdateVisualIndicators();
@@ -122,7 +110,7 @@ void ASampleOrbitAudioEmitter::BeginPlay()
             if (EventProp->SignatureFunction && EventProp->SignatureFunction->NumParms == 0)
             {
                 FScriptDelegate Delegate;
-                Delegate.BindUFunction(this, GET_FUNCTION_NAME_CHECKED(ASampleOrbitAudioEmitter, ToggleOrbitActive));
+                Delegate.BindUFunction(this, GET_FUNCTION_NAME_CHECKED(AOrbitAudioEmitter, ToggleOrbitActive));
                 EventProp->AddDelegate(MoveTemp(Delegate), ToggleButton);
             }
         }
@@ -135,7 +123,7 @@ void ASampleOrbitAudioEmitter::BeginPlay()
     }
 }
 
-void ASampleOrbitAudioEmitter::Tick(float DeltaSeconds)
+void AOrbitAudioEmitter::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
 
@@ -165,12 +153,12 @@ void ASampleOrbitAudioEmitter::Tick(float DeltaSeconds)
     }
 }
 
-void ASampleOrbitAudioEmitter::ToggleOrbitActive()
+void AOrbitAudioEmitter::ToggleOrbitActive()
 {
     SetOrbitActive(!bIsActive);
 }
 
-void ASampleOrbitAudioEmitter::SetOrbitActive(bool bActive)
+void AOrbitAudioEmitter::SetOrbitActive(bool bActive)
 {
     if (HasAuthority())
     {
@@ -179,7 +167,7 @@ void ASampleOrbitAudioEmitter::SetOrbitActive(bool bActive)
     }
 }
 
-void ASampleOrbitAudioEmitter::OnRep_IsActive()
+void AOrbitAudioEmitter::OnRep_IsActive()
 {
     UpdateVisualIndicators();
     if (!bIsActive && OrbitAudioComponent && OrbitAudioComponent->IsPlaying())
@@ -188,7 +176,32 @@ void ASampleOrbitAudioEmitter::OnRep_IsActive()
     }
 }
 
-void ASampleOrbitAudioEmitter::ApplyBeaconTransform(float AngleDegrees)
+void AOrbitAudioEmitter::ApplyConfiguredMaterials()
+{
+    const UAcousticAudioSettings* Settings = GetDefault<UAcousticAudioSettings>();
+    if (!Settings)
+    {
+        return;
+    }
+
+    if (OrbitBeaconMesh && !Settings->OrbitBeaconMaterialAsset.IsNull())
+    {
+        if (UMaterialInterface* BeaconMat = Settings->OrbitBeaconMaterialAsset.LoadSynchronous())
+        {
+            OrbitBeaconMesh->SetMaterial(0, BeaconMat);
+        }
+    }
+
+    if (CenterMarkerMesh && !Settings->OrbitCenterMarkerMaterialAsset.IsNull())
+    {
+        if (UMaterialInterface* CenterMat = Settings->OrbitCenterMarkerMaterialAsset.LoadSynchronous())
+        {
+            CenterMarkerMesh->SetMaterial(0, CenterMat);
+        }
+    }
+}
+
+void AOrbitAudioEmitter::ApplyBeaconTransform(float AngleDegrees)
 {
     if (OrbitBeaconMesh)
     {
@@ -197,7 +210,7 @@ void ASampleOrbitAudioEmitter::ApplyBeaconTransform(float AngleDegrees)
     }
 }
 
-void ASampleOrbitAudioEmitter::UpdateVisualIndicators()
+void AOrbitAudioEmitter::UpdateVisualIndicators()
 {
     if (OrbitBeaconLight)
     {
@@ -206,37 +219,37 @@ void ASampleOrbitAudioEmitter::UpdateVisualIndicators()
     if (CenterLabel)
     {
         CenterLabel->SetText(bIsActive
-            ? NSLOCTEXT("SampleOrbitAudio", "CenterLabelActive", "Stereo Surround\r\nOrbit Active")
-            : NSLOCTEXT("SampleOrbitAudio", "CenterLabelPaused", "Stereo Surround\r\nPaused"));
+            ? NSLOCTEXT("AcousticOrbitAudio", "CenterLabelActive", "Stereo Surround\r\nOrbit Active")
+            : NSLOCTEXT("AcousticOrbitAudio", "CenterLabelPaused", "Stereo Surround\r\nPaused"));
     }
 }
 
-void ASampleOrbitAudioEmitter::PopulateDefaultSoundPoolIfEmpty()
+void AOrbitAudioEmitter::PopulateDefaultSoundPoolIfEmpty()
 {
     if (!SoundPool.IsEmpty())
     {
         return;
     }
 
-    static const TCHAR* DefaultSoundPaths[] = {
-        TEXT("/Game/Audio/Foley/SoundWaves/Sneaker/Concrete/Foley_fs_1p_sneaker_concrete_walk_01.Foley_fs_1p_sneaker_concrete_walk_01"),
-        TEXT("/Game/Audio/Foley/SoundWaves/Sneaker/Concrete/Foley_fs_1p_sneaker_concrete_walk_04.Foley_fs_1p_sneaker_concrete_walk_04"),
-        TEXT("/Game/Audio/Foley/SoundWaves/Sneaker/Concrete/Foley_fs_1p_sneaker_concrete_walk_07.Foley_fs_1p_sneaker_concrete_walk_07"),
-        TEXT("/Game/Audio/Foley/SoundWaves/Sneaker/Concrete/Foley_fs_1p_sneaker_concrete_walk_10.Foley_fs_1p_sneaker_concrete_walk_10"),
-        TEXT("/Game/Audio/Foley/SoundWaves/Sneaker/Concrete/Foley_fs_1p_sneaker_concrete_walk_13.Foley_fs_1p_sneaker_concrete_walk_13"),
-        TEXT("/Game/Audio/Foley/SoundWaves/Sneaker/Concrete/Foley_fs_1p_sneaker_concrete_walk_16.Foley_fs_1p_sneaker_concrete_walk_16")
-    };
-
-    for (const TCHAR* Path : DefaultSoundPaths)
+    const UAcousticAudioSettings* Settings = GetDefault<UAcousticAudioSettings>();
+    if (!Settings)
     {
-        if (USoundBase* Wave = LoadObject<USoundBase>(nullptr, Path))
+        return;
+    }
+
+    for (const TSoftObjectPtr<USoundBase>& SoundPtr : Settings->DefaultOrbitSoundAssets)
+    {
+        if (!SoundPtr.IsNull())
         {
-            SoundPool.Add(Wave);
+            if (USoundBase* Wave = SoundPtr.LoadSynchronous())
+            {
+                SoundPool.Add(Wave);
+            }
         }
     }
 }
 
-void ASampleOrbitAudioEmitter::EmitNextBeat()
+void AOrbitAudioEmitter::EmitNextBeat()
 {
     UWorld* World = GetWorld();
     if (!World || !OrbitAudioComponent || SoundPool.IsEmpty())
@@ -252,7 +265,7 @@ void ASampleOrbitAudioEmitter::EmitNextBeat()
     }
 
     OrbitAudioComponent->SetSound(SelectedSound);
-    if (USampleAcousticAudioSubsystem* AcousticSubsystem = World->GetSubsystem<USampleAcousticAudioSubsystem>())
+    if (UAcousticAudioSubsystem* AcousticSubsystem = World->GetSubsystem<UAcousticAudioSubsystem>())
     {
         if (!OrbitAudioComponent->AttenuationSettings)
         {

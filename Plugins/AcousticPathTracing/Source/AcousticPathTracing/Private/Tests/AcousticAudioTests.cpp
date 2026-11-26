@@ -1,6 +1,6 @@
-#include "Audio/SampleAcousticAudioLibrary.h"
-#include "Audio/SampleAcousticAudioSubsystem.h"
-#include "Audio/SampleOrbitAudioEmitter.h"
+#include "AcousticAudioLibrary.h"
+#include "AcousticAudioSubsystem.h"
+#include "OrbitAudioEmitter.h"
 
 #include "Components/AudioComponent.h"
 #include "Components/BoxComponent.h"
@@ -13,33 +13,31 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FSampleAcousticAudioPathTracingTest,
-    "GameAnimationSampleCpp.Audio.AcousticPathTracing",
+    FAcousticPathTracingTest,
+    "AcousticPathTracing.Audio.AcousticPathTracing",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
-bool FSampleAcousticAudioPathTracingTest::RunTest(const FString& Parameters)
+bool FAcousticPathTracingTest::RunTest(const FString& Parameters)
 {
-    // Verify physical spatial attenuation configuration.
     FSoundAttenuationSettings Settings;
-    USampleAcousticAudioSubsystem::ConfigureAcousticAttenuationSettings(Settings, nullptr);
+    UAcousticAudioSubsystem::ConfigureAcousticAttenuationSettings(Settings, nullptr);
     TestTrue(TEXT("Distance volume attenuation is enabled"), Settings.bAttenuate != 0);
     TestTrue(TEXT("3D spatialization is enabled"), Settings.bSpatialize != 0);
     TestTrue(TEXT("Air absorption low-pass filtering is enabled"), Settings.bAttenuateWithLPF != 0);
-    TestTrue(TEXT("UE5 real-time occlusion tracing is enabled"), Settings.bEnableOcclusion != 0);
+    TestTrue(TEXT("Real-time occlusion tracing is enabled"), Settings.bEnableOcclusion != 0);
     TestTrue(TEXT("Reverb distance send is enabled"), Settings.bEnableReverbSend != 0);
     TestTrue(TEXT("Inner full-volume sphere radius is tight (< 75 cm)"), Settings.AttenuationShapeExtents.X < 75.0);
     TestTrue(TEXT("Falloff distance covers realistic spatial range (>= 1500 cm)"), Settings.FalloffDistance >= 1500.0f);
     TestTrue(TEXT("Air absorption reduces high frequencies over distance"), Settings.LPFFrequencyAtMax < Settings.LPFFrequencyAtMin);
 
-    // Verify open outdoor vs tight room vs large enclosed hall reverb synthesis.
-    const FSampleAcousticEnvironmentState OpenState =
-        USampleAcousticAudioSubsystem::EvaluateEnvironmentFromRayMetrics(0.05f, 0.0f, 3500.0f);
-    const FSampleAcousticEnvironmentState SmallRoomState =
-        USampleAcousticAudioSubsystem::EvaluateEnvironmentFromRayMetrics(0.85f, 0.90f, 280.0f);
-    const FSampleAcousticEnvironmentState LargeHallState =
-        USampleAcousticAudioSubsystem::EvaluateEnvironmentFromRayMetrics(0.88f, 0.95f, 1500.0f);
-    const FSampleAcousticEnvironmentState CavernousHallState =
-        USampleAcousticAudioSubsystem::EvaluateEnvironmentFromRayMetrics(0.96f, 1.0f, 2900.0f);
+    const FAcousticEnvironmentState OpenState =
+        UAcousticAudioSubsystem::EvaluateEnvironmentFromRayMetrics(0.05f, 0.0f, 3500.0f);
+    const FAcousticEnvironmentState SmallRoomState =
+        UAcousticAudioSubsystem::EvaluateEnvironmentFromRayMetrics(0.85f, 0.90f, 280.0f);
+    const FAcousticEnvironmentState LargeHallState =
+        UAcousticAudioSubsystem::EvaluateEnvironmentFromRayMetrics(0.88f, 0.95f, 1500.0f);
+    const FAcousticEnvironmentState CavernousHallState =
+        UAcousticAudioSubsystem::EvaluateEnvironmentFromRayMetrics(0.96f, 1.0f, 2900.0f);
 
     TestTrue(TEXT("Open outdoor space has short dry decay (< 0.65s)"), OpenState.DecayTimeSeconds < 0.65f);
     TestTrue(TEXT("Open outdoor space keeps low reverb wet level (< 0.16)"), OpenState.WetLevel < 0.16f);
@@ -52,18 +50,17 @@ bool FSampleAcousticAudioPathTracingTest::RunTest(const FString& Parameters)
         CavernousHallState.LateDelay > LargeHallState.LateDelay &&
         CavernousHallState.DecayTimeSeconds > LargeHallState.DecayTimeSeconds);
 
-    // Verify 1-hop speed-of-sound timing delta and Solid vs Liquid acoustic surface reflection properties.
     float SolidDelaySec = 0.0f, SolidGain = 0.0f, SolidCutoffHz = 0.0f;
     float LiquidDelaySec = 0.0f, LiquidGain = 0.0f, LiquidCutoffHz = 0.0f;
     float SubmergedDelaySec = 0.0f, SubmergedGain = 0.0f, SubmergedCutoffHz = 0.0f;
 
-    USampleAcousticAudioSubsystem::EvaluateSurfaceReflectionResponse(
+    UAcousticAudioSubsystem::EvaluateSurfaceReflectionResponse(
         false, false, 0.25f, 2.4f, 1200.0f, 1500.0f, 500.0f,
         SolidDelaySec, SolidGain, SolidCutoffHz);
-    USampleAcousticAudioSubsystem::EvaluateSurfaceReflectionResponse(
+    UAcousticAudioSubsystem::EvaluateSurfaceReflectionResponse(
         true, false, 0.0f, 1.0f, 1200.0f, 1500.0f, 500.0f,
         LiquidDelaySec, LiquidGain, LiquidCutoffHz);
-    USampleAcousticAudioSubsystem::EvaluateSurfaceReflectionResponse(
+    UAcousticAudioSubsystem::EvaluateSurfaceReflectionResponse(
         true, true, 0.0f, 1.0f, 1200.0f, 1500.0f, 500.0f,
         SubmergedDelaySec, SubmergedGain, SubmergedCutoffHz);
 
@@ -74,19 +71,18 @@ bool FSampleAcousticAudioPathTracingTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Submerged liquid acoustic propagation travels faster with heavy HF damping"),
         SubmergedDelaySec < LiquidDelaySec * 0.5f && SubmergedCutoffHz < 800.0f);
 
-    // Verify Mass-Law solid wall attenuation vs Rayleigh liquid boundary impedance and viscous absorption.
     float ThinWoodGain = 0.0f, ThinWoodCutoff = 0.0f;
     float ThickConcreteGain = 0.0f, ThickConcreteCutoff = 0.0f;
     float AirWaterCrossGain = 0.0f, AirWaterCrossCutoff = 0.0f;
     float SameWaterGain = 0.0f, SameWaterCutoff = 0.0f;
 
-    USampleAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
+    UAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
         400.0f, 4.0f, 0.65f, 1, 0.0f, 0, ThinWoodGain, ThinWoodCutoff);
-    USampleAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
+    UAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
         400.0f, 90.0f, 2.4f, 1, 0.0f, 0, ThickConcreteGain, ThickConcreteCutoff);
-    USampleAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
+    UAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
         400.0f, 0.0f, 1.0f, 0, 200.0f, 2, AirWaterCrossGain, AirWaterCrossCutoff);
-    USampleAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
+    UAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
         400.0f, 0.0f, 1.0f, 0, 400.0f, 0, SameWaterGain, SameWaterCutoff);
 
     TestTrue(TEXT("Thick dense concrete attenuates more amplitude and highs than thin wood"),
@@ -96,7 +92,6 @@ bool FSampleAcousticAudioPathTracingTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Liquid propagation heavily filters high frequencies"),
         SameWaterCutoff < 1000.0f);
 
-    // Verify live world multi-ray acoustic path tracing across open sight and blocking geometry.
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
     if (!TestNotNull(TEXT("Transient game world"), World))
     {
@@ -111,16 +106,15 @@ bool FSampleAcousticAudioPathTracingTest::RunTest(const FString& Parameters)
     const FVector FarSourceLoc(1400.0, 0.0, 100.0);
     TArray<const AActor*> Ignored;
 
-    const FSampleAcousticSourcePathResult NearClear = USampleAcousticAudioSubsystem::EvaluateSourceAcousticPath(
+    const FAcousticSourcePathResult NearClear = UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
         *World, NearSourceLoc, ListenerLoc, OpenState, Ignored);
-    const FSampleAcousticSourcePathResult FarClear = USampleAcousticAudioSubsystem::EvaluateSourceAcousticPath(
+    const FAcousticSourcePathResult FarClear = UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
         *World, FarSourceLoc, ListenerLoc, OpenState, Ignored);
 
     TestEqual(TEXT("Clear near path has full direct visibility"), NearClear.DirectVisibility, 1.0f);
     TestTrue(TEXT("Distant clear source loses high frequencies via air absorption"),
         FarClear.LowPassCutoffHz < NearClear.LowPassCutoffHz);
 
-    // Place a solid wall between listener (0,0,100) and source (600,0,100) blocking ECC_Visibility.
     AActor* Wall = World->SpawnActor<AActor>();
     UBoxComponent* Box = NewObject<UBoxComponent>(Wall);
     Box->SetBoxExtent(FVector(25.0, 500.0, 300.0));
@@ -130,7 +124,7 @@ bool FSampleAcousticAudioPathTracingTest::RunTest(const FString& Parameters)
     Box->RegisterComponent();
     Wall->SetActorLocation(FVector(300.0, 0.0, 120.0));
 
-    const FSampleAcousticSourcePathResult OccludedPath = USampleAcousticAudioSubsystem::EvaluateSourceAcousticPath(
+    const FAcousticSourcePathResult OccludedPath = UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
         *World, FVector(600.0, 0.0, 100.0), ListenerLoc, LargeHallState, Ignored);
 
     TestEqual(TEXT("Wall blocks direct acoustic ray"), OccludedPath.DirectVisibility, 0.0f);
@@ -138,8 +132,7 @@ bool FSampleAcousticAudioPathTracingTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Occluded source lowers low-pass cutoff below clear signal"), OccludedPath.LowPassCutoffHz < 5500.0f);
     TestTrue(TEXT("Occluded source in enclosed space elevates reverb send"), OccludedPath.ReverbSendLevel > 0.50f);
 
-    // Verify subsystem attenuation ownership and spatial registration (works even under -NullRHI -NoSound).
-    USampleAcousticAudioSubsystem* AcousticSubsystem = World->GetSubsystem<USampleAcousticAudioSubsystem>();
+    UAcousticAudioSubsystem* AcousticSubsystem = World->GetSubsystem<UAcousticAudioSubsystem>();
     TestNotNull(TEXT("Acoustic audio subsystem created on game world"), AcousticSubsystem);
     if (AcousticSubsystem)
     {
@@ -165,14 +158,13 @@ bool FSampleAcousticAudioPathTracingTest::RunTest(const FString& Parameters)
 
         if (World->GetAudioDeviceRaw() != nullptr)
         {
-            UAudioComponent* Spawned = USampleAcousticAudioLibrary::PlaySpatialSoundAtLocation(
+            UAudioComponent* Spawned = UAcousticAudioLibrary::PlaySpatialSoundAtLocation(
                 World, DummyWave, NearSourceLoc);
             TestNotNull(TEXT("Spatial helper spawns AudioComponent when audio device is active"), Spawned);
         }
     }
 
-    // Verify stereo surround orbit emitter circular path kinematics and toggle controls.
-    if (ASampleOrbitAudioEmitter* Emitter = World->SpawnActor<ASampleOrbitAudioEmitter>())
+    if (AOrbitAudioEmitter* Emitter = World->SpawnActor<AOrbitAudioEmitter>())
     {
         Emitter->OrbitRadius = 400.0f;
         Emitter->SourceHeightOffset = 140.0f;

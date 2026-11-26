@@ -6,7 +6,7 @@ public class GameAnimationSampleCpp : ModuleRules
     {
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         PublicDependencyModuleNames.AddRange(new[] { "PoseSearch" });
-        PrivateDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "AnimGraphRuntime", "AudioMixer", "DrawDebugLibrary", "EnhancedInput", "GameplayCameras", "GameplayTags", "InputCore", "Mover", "NetCore", "PhysicsControl" });
+        PrivateDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "AnimGraphRuntime", "DrawDebugLibrary", "EnhancedInput", "GameplayCameras", "GameplayTags", "InputCore", "Mover", "NetCore", "PhysicsControl" });
         PrivateDependencyModuleNames.AddRange(new[] { "AIModule", "GameplayInteractionsModule", "GameplayStateTreeModule", "GameplayTasks", "Landscape", "MediaAssets", "NavigationSystem", "SmartObjectsModule", "StateTreeModule", "UMG" });
     }
 }

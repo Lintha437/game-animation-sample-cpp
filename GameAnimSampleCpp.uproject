@@ -17,6 +17,10 @@
   ],
   "Plugins": [
     {
+      "Name": "AcousticPathTracing",
+      "Enabled": true
+    },
+    {
       "Name": "SampleLocomotion",
       "Enabled": true
     },

@@ -28,9 +28,9 @@ def migrate():
     if descriptor.name != "GameAnimSampleCpp.uproject":
         raise RuntimeError("Run this migration inside GameAnimSampleCpp.")
 
-    audio_lib = getattr(unreal, "SampleAcousticAudioLibrary", None)
+    audio_lib = getattr(unreal, "AcousticAudioLibrary", None)
     if audio_lib is None:
-        raise RuntimeError("SampleAcousticAudioLibrary must be compiled before migrating audio settings.")
+        raise RuntimeError("AcousticAudioLibrary from the AcousticPathTracing plugin must be compiled before migrating audio settings.")
 
     att = unreal.load_asset(ATTENUATION_ASSET)
     if not att:
