@@ -1,6 +1,9 @@
 #include "Characters/SamplePawnSetup.h"
 
+#include "Components/ChildActorComponent.h"
 #include "Components/InputComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "Engine/LocalPlayer.h"
 #include "GameFramework/GameplayCameraComponentBase.h"
@@ -95,4 +98,56 @@ void SamplePawnSetup::BindCameraStyleKeys(APawn& Pawn, UInputComponent& Input)
     Bind(EKeys::Gamepad_DPad_Down, 1);
     Bind(EKeys::MouseScrollUp, -1);
     Bind(EKeys::Gamepad_DPad_Up, -1);
+}
+
+void SamplePawnSetup::ConfigureCharacterLumenAndShadows(AActor& Actor)
+{
+    const auto ConfigurePrimitive = [](UPrimitiveComponent& Primitive)
+    {
+        Primitive.SetCastShadow(true);
+        Primitive.bCastDynamicShadow = true;
+        Primitive.bAffectDynamicIndirectLighting = true;
+        Primitive.bAffectDistanceFieldLighting = true;
+        Primitive.bVisibleInRayTracing = true;
+    };
+
+    const auto ConfigureActorMeshes = [&ConfigurePrimitive](AActor& TargetActor)
+    {
+        TInlineComponentArray<USkeletalMeshComponent*> SkeletalMeshes(&TargetActor);
+        for (USkeletalMeshComponent* SkeletalMesh : SkeletalMeshes)
+        {
+            if (!SkeletalMesh)
+            {
+                continue;
+            }
+            ConfigurePrimitive(*SkeletalMesh);
+            SkeletalMesh->bCastInsetShadow = true;
+            SkeletalMesh->bCastCapsuleDirectShadow = true;
+            SkeletalMesh->bCastCapsuleIndirectShadow = true;
+            SkeletalMesh->CapsuleIndirectShadowMinVisibility = 0.12f;
+            SkeletalMesh->MarkRenderStateDirty();
+        }
+
+        TInlineComponentArray<UStaticMeshComponent*> StaticMeshes(&TargetActor);
+        for (UStaticMeshComponent* StaticMesh : StaticMeshes)
+        {
+            if (!StaticMesh || StaticMesh->bHiddenInGame)
+            {
+                continue;
+            }
+            ConfigurePrimitive(*StaticMesh);
+            StaticMesh->MarkRenderStateDirty();
+        }
+    };
+
+    ConfigureActorMeshes(Actor);
+
+    TInlineComponentArray<UChildActorComponent*> ChildComponents(&Actor);
+    for (UChildActorComponent* ChildComponent : ChildComponents)
+    {
+        if (AActor* ChildActor = ChildComponent ? ChildComponent->GetChildActor() : nullptr)
+        {
+            ConfigureActorMeshes(*ChildActor);
+        }
+    }
 }
