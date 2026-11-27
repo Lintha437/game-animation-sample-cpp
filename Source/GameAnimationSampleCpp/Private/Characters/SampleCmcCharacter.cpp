@@ -93,6 +93,7 @@ ASampleCmcCharacter::ASampleCmcCharacter()
     , AimAction(FSoftObjectPath(TEXT("/Game/Input/IA_Aim.IA_Aim")))
 {
     PawnPushComponent = CreateDefaultSubobject<USamplePawnPushComponent>(TEXT("SamplePawnPush"));
+    bAlwaysRelevant = true;
     if (UCapsuleComponent* Capsule = GetCapsuleComponent())
     {
         Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
