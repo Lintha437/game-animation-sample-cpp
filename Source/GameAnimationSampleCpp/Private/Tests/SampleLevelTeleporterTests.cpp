@@ -2,6 +2,9 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Characters/SampleCmcCharacter.h"
+#include "Characters/SampleMoverCharacter.h"
+#include "Components/BoxComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/TextRenderComponent.h"
 #include "Engine/Engine.h"
@@ -78,6 +81,69 @@ bool FSampleLevelTeleporterMigrationTest::RunTest(const FString& Parameters)
 
     Trigger->OnComponentBeginOverlap.Broadcast(Trigger, Entrant, nullptr, 0, false, FHitResult());
     TestEqual(TEXT("Authority queues the listen destination"), World->NextURL, FString(TEXT("/Game/Levels/NPCLevel?listen")));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FSampleTeleporterAndRelevancyRegressionTest,
+    "GameAnimationSampleCpp.Migration.TeleporterAndRelevancy",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FSampleTeleporterAndRelevancyRegressionTest::RunTest(const FString& Parameters)
+{
+    TestTrue(TEXT("Native CMC CDO is always net-relevant"), GetDefault<ASampleCmcCharacter>()->bAlwaysRelevant);
+    TestTrue(TEXT("Native Mover CDO is always net-relevant"), GetDefault<ASampleMoverCharacter>()->bAlwaysRelevant);
+
+    UClass* CmcClass = LoadClass<ASampleCmcCharacter>(nullptr,
+        TEXT("/Game/Blueprints/SandboxCharacter_CMC.SandboxCharacter_CMC_C"));
+    UClass* MoverClass = LoadClass<ASampleMoverCharacter>(nullptr,
+        TEXT("/Game/Blueprints/SandboxCharacter_Mover.SandboxCharacter_Mover_C"));
+    if (TestNotNull(TEXT("CMC blueprint class"), CmcClass))
+    {
+        TestTrue(TEXT("CMC blueprint CDO is always net-relevant"), CmcClass->GetDefaultObject<AActor>()->bAlwaysRelevant);
+    }
+    if (TestNotNull(TEXT("Mover blueprint class"), MoverClass))
+    {
+        TestTrue(TEXT("Mover blueprint CDO is always net-relevant"), MoverClass->GetDefaultObject<AActor>()->bAlwaysRelevant);
+    }
+
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Transient world"), World))
+    {
+        return false;
+    }
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    ON_SCOPE_EXIT
+    {
+        World->DestroyWorld(false);
+        GEngine->DestroyWorldContext(World);
+    };
+    World->InitializeActorsForPlay(FURL());
+
+    UClass* PortalClass = LoadClass<ASampleLevelTeleporter>(nullptr,
+        TEXT("/Game/Levels/LevelPrototyping/Teleporter_Level.Teleporter_Level_C"));
+    if (!TestNotNull(TEXT("Portal class"), PortalClass))
+    {
+        return false;
+    }
+    ASampleLevelTeleporter* Portal = World->SpawnActor<ASampleLevelTeleporter>(PortalClass);
+    if (!TestNotNull(TEXT("Spawned portal"), Portal))
+    {
+        return false;
+    }
+
+    if (const FObjectPropertyBase* TriggerProperty = FindFProperty<FObjectPropertyBase>(PortalClass, TEXT("Trigger")))
+    {
+        if (UBoxComponent* Box = Cast<UBoxComponent>(TriggerProperty->GetObjectPropertyValue_InContainer(Portal)))
+        {
+            Box->SetBoxExtent(FVector(15.0f, 15.0f, 20.0f));
+            Portal->DispatchBeginPlay();
+            const FVector Extent = Box->GetUnscaledBoxExtent();
+            TestTrue(TEXT("Narrow box trigger X extent is widened to >= 42 cm"), Extent.X >= 42.0f);
+            TestTrue(TEXT("Narrow box trigger Y extent is widened to >= 42 cm"), Extent.Y >= 42.0f);
+        }
+    }
+
     return true;
 }
 
