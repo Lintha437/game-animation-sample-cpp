@@ -244,14 +244,21 @@ void ASampleTeleporterSender::OnTriggerEntered(UPrimitiveComponent* Trigger, AAc
         }
     }
 
-    static TMap<uint32, double> GNextTeleportTimeByActor;
+    struct FTeleportCooldownEntry
+    {
+        const UWorld* World = nullptr;
+        double NextAllowedTime = 0.0;
+    };
+    static TMap<uint32, FTeleportCooldownEntry> GNextTeleportTimeByActor;
     const double WorldTime = World->GetTimeSeconds();
     const uint32 ActorId = OtherActor->GetUniqueID();
-    if (const double* NextAllowed = GNextTeleportTimeByActor.Find(ActorId); NextAllowed && WorldTime < *NextAllowed)
+    if (const FTeleportCooldownEntry* Entry = GNextTeleportTimeByActor.Find(ActorId);
+        Entry && Entry->World == World && WorldTime < Entry->NextAllowedTime &&
+        (Entry->NextAllowedTime - WorldTime) <= 2.0)
     {
         return;
     }
-    GNextTeleportTimeByActor.Add(ActorId, WorldTime + 0.60);
+    GNextTeleportTimeByActor.Add(ActorId, {World, WorldTime + 0.60});
 
     if (const auto* Arrival = ReadFixtureObject<USceneComponent>(*Destination, TEXT("TeleportPoint")))
     {

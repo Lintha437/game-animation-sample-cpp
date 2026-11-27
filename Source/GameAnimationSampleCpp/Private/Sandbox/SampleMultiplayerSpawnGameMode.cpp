@@ -129,20 +129,22 @@ APawn* ASampleMultiplayerSpawnGameMode::SpawnDefaultPawnAtTransform_Implementati
     {
         ++PlayerCount;
     }
+    const FVector ForwardDir = Rotation.Vector().GetSafeNormal2D();
+    const FVector RightDir = FRotationMatrix(Rotation).GetScaledAxis(EAxis::Y).GetSafeNormal2D();
     const int32 MaxRing = FMath::Clamp(FMath::CeilToInt(FMath::Sqrt(static_cast<float>(PlayerCount + 1))) + 8, 8, 128);
 
     for (int32 Ring = 1; Ring <= MaxRing; ++Ring)
     {
-        for (int32 X = -Ring; X <= Ring; ++X)
+        for (int32 ForwardStep = Ring; ForwardStep >= -Ring; --ForwardStep)
         {
-            for (int32 Y = -Ring; Y <= Ring; ++Y)
+            for (int32 RightStep = Ring; RightStep >= -Ring; --RightStep)
             {
-                if (FMath::Max(FMath::Abs(X), FMath::Abs(Y)) != Ring)
+                if (FMath::Max(FMath::Abs(ForwardStep), FMath::Abs(RightStep)) != Ring)
                 {
                     continue;
                 }
 
-                const FVector Offset(Spacing * X, Spacing * Y, 0.0f);
+                const FVector Offset = (ForwardDir * (Spacing * ForwardStep)) + (RightDir * (Spacing * RightStep));
                 FVector Candidate;
                 if (!ProjectToFloor(*World, Start + Offset, HalfHeight, Candidate) || !IsClear(Candidate))
                 {

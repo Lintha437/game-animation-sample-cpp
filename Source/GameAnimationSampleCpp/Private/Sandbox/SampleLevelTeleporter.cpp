@@ -1,5 +1,6 @@
 #include "Sandbox/SampleLevelTeleporter.h"
 
+#include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/TextRenderComponent.h"
@@ -32,6 +33,11 @@ void ASampleLevelTeleporter::BeginPlay()
         if (UCapsuleComponent* Capsule = Cast<UCapsuleComponent>(Trigger); Capsule && Capsule->GetUnscaledCapsuleRadius() < 40.0f)
         {
             Capsule->SetCapsuleRadius(42.0f);
+        }
+        else if (UBoxComponent* Box = Cast<UBoxComponent>(Trigger); Box && Box->GetUnscaledBoxExtent().GetMin() < 40.0)
+        {
+            const FVector CurrentExtent = Box->GetUnscaledBoxExtent();
+            Box->SetBoxExtent(FVector(FMath::Max(42.0, CurrentExtent.X), FMath::Max(42.0, CurrentExtent.Y), CurrentExtent.Z));
         }
         BoundTrigger = Trigger;
         Trigger->OnComponentBeginOverlap.AddUniqueDynamic(this, &ASampleLevelTeleporter::HandleTriggerOverlap);
