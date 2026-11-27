@@ -231,6 +231,7 @@ void ASampleMoverCharacter::InitializeMoverRuntime()
         }
         Mesh->AddTickPrerequisiteActor(this);
     }
+    SamplePawnSetup::ConfigureCharacterLumenAndShadows(*this);
     if (const auto* Inputs = FindSnapshot(*this, TEXT("MoverDefaultInputs_PreSim"));
         Inputs && Inputs->Struct == FCharacterDefaultInputs::StaticStruct())
     {

@@ -143,6 +143,7 @@ void ASampleCmcCharacter::InitializeCmcRuntime()
     {
         CharacterMesh->AddTickPrerequisiteActor(this);
     }
+    SamplePawnSetup::ConfigureCharacterLumenAndShadows(*this);
     if (GetLocalRole() == ROLE_SimulatedProxy)
     {
         OnCharacterMovementUpdated.AddUniqueDynamic(this, &ASampleCmcCharacter::HandleCmcMovementUpdated);
