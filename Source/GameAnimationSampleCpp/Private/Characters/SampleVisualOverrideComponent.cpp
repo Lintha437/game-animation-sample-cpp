@@ -1,5 +1,6 @@
 #include "Characters/SampleVisualOverrideComponent.h"
 
+#include "Characters/SamplePawnSetup.h"
 #include "Components/ChildActorComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "DataDrivenCVars/DataDrivenCVars.h"
@@ -145,4 +146,5 @@ void USampleVisualOverrideComponent::ApplyVisualOverride()
             }
         }
     }
+    SamplePawnSetup::ConfigureCharacterLumenAndShadows(*Owner);
 }
