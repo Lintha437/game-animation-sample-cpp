@@ -12,6 +12,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "DataDrivenCVars/DataDrivenCVars.h"
 #include "DefaultMovementSet/CharacterMoverComponent.h"
+#include "DefaultMovementSet/InstantMovementEffects/BasicInstantMovementEffects.h"
 #include "DefaultMovementSet/NavMoverComponent.h"
 #include "DrawDebugLibrary.h"
 #include "Engine/Engine.h"
@@ -194,6 +195,7 @@ uint8 ASampleMoverCharacter::ResolveMovementModeValue() const
 ASampleMoverCharacter::ASampleMoverCharacter()
 {
     SetReplicates(true);
+    bAlwaysRelevant = true;
     SetNetUpdateFrequency(100.0f);
     PawnPushComponent = CreateDefaultSubobject<USamplePawnPushComponent>(TEXT("SamplePawnPush"));
 }
@@ -1285,9 +1287,20 @@ double ASampleMoverCharacter::Get_Speed() const
 
 void ASampleMoverCharacter::CustomTeleport(FTransform Transform, bool Offset, bool UpdateInitialTransform)
 {
+    const FVector FinalLocation = Offset ? (GetActorLocation() + Transform.GetLocation()) : Transform.GetLocation();
+    const FRotator FinalRotation = Offset ? (GetActorRotation() + Transform.Rotator()) : Transform.Rotator();
+
     if (auto* Mover = FindComponentByClass<UCharacterMoverComponent>())
     {
         Mover->QueueNextMode(TEXT("Falling"));
+        if (GetWorld() && GetWorld()->HasBegunPlay() && Mover->HasBegunPlay())
+        {
+            TSharedPtr<FTeleportEffect> TeleportEffect = MakeShared<FTeleportEffect>();
+            TeleportEffect->TargetLocation = FinalLocation;
+            TeleportEffect->bUseActorRotation = false;
+            TeleportEffect->TargetRotation = FinalRotation;
+            Mover->QueueInstantMovementEffect(TeleportEffect);
+        }
     }
     if (const FStructProperty* Inputs = FindSnapshot(*this, TEXT("MoverDefaultInputs_PreSim"));
         Inputs && Inputs->Struct == FCharacterDefaultInputs::StaticStruct())
