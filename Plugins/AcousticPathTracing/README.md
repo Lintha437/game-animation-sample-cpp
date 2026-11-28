@@ -97,6 +97,7 @@ AirSoundSpeedCmPerSec=34300.0
 LiquidSoundSpeedCmPerSec=148000.0
 MaxEnvironmentRayCm=6500.0
 MaxAudibleSourceTraceCm=4200.0
+GlobalVolumeMultiplier=4.0
 LeftFootSocketName=foot_l
 RightFootSocketName=foot_r
 +DefaultOrbitSoundAssets=/Game/Audio/SFX/Step01.Step01
@@ -109,7 +110,7 @@ RightFootSocketName=foot_r
 
 ### Automatic World Emitter Discovery
 
-Once `UAcousticAudioSubsystem` is active in a client or standalone world, any playing 3D `UAudioComponent` with `bAllowSpatialization = true` and `bIsUISound = false` (whose sound asset does not match `AmbientExclusionPathFragments`) is discovered automatically within `0.10 s`, bound to the configured/procedural spatial `USoundAttenuation`, and continuously updated with occlusion, diffraction, medium transmission loss, and reflections.
+Once `UAcousticAudioSubsystem` is active in a client or standalone world, any playing 3D `UAudioComponent` with `bAllowSpatialization = true` and `bIsUISound = false` (whose sound asset does not match `AmbientExclusionPathFragments`) is discovered automatically within `0.10 s`, bound to the configured/procedural spatial `USoundAttenuation`, scaled by `GlobalVolumeMultiplier` (`4.0` by default to compensate for physical attenuation and occlusion losses), and continuously updated with occlusion, diffraction, medium transmission loss, and reflections.
 
 ### Blueprint Usage
 
