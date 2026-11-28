@@ -74,6 +74,38 @@ AAcousticSurfaceBeacon::AAcousticSurfaceBeacon()
     {
         SpeakerDomeMesh->SetStaticMesh(SphereMesh.Object);
     }
+
+    ClockFaceMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("ClockFaceMesh"));
+    ClockFaceMesh->SetupAttachment(SceneRoot);
+    ClockFaceMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    ClockFaceMesh->SetRelativeLocation(FVector(0.0, 0.0, 120.0));
+    ClockFaceMesh->SetRelativeRotation(FRotator(90.0, 0.0, 0.0));
+    ClockFaceMesh->SetRelativeScale3D(FVector(1.05, 1.05, 0.08));
+    if (CylinderMesh.Succeeded())
+    {
+        ClockFaceMesh->SetStaticMesh(CylinderMesh.Object);
+    }
+
+    ClockMinuteHandMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("ClockMinuteHandMesh"));
+    ClockMinuteHandMesh->SetupAttachment(SceneRoot);
+    ClockMinuteHandMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    ClockMinuteHandMesh->SetRelativeLocation(FVector(8.0, 0.0, 120.0));
+    ClockMinuteHandMesh->SetRelativeScale3D(FVector(0.04, 0.05, 0.34));
+
+    ClockSecondHandMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("ClockSecondHandMesh"));
+    ClockSecondHandMesh->SetupAttachment(SceneRoot);
+    ClockSecondHandMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    ClockSecondHandMesh->SetRelativeLocation(FVector(10.0, 0.0, 120.0));
+    ClockSecondHandMesh->SetRelativeScale3D(FVector(0.03, 0.03, 0.44));
+
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeMesh(TEXT("/Engine/BasicShapes/Cube.Cube"));
+    if (CubeMesh.Succeeded())
+    {
+        ClockMinuteHandMesh->SetStaticMesh(CubeMesh.Object);
+        ClockSecondHandMesh->SetStaticMesh(CubeMesh.Object);
+    }
+
+    UpdateVisualIndicators();
 }
 
 void AAcousticSurfaceBeacon::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -123,10 +155,25 @@ void AAcousticSurfaceBeacon::Tick(float DeltaSeconds)
     }
 
     ElapsedBobTime += DeltaSeconds;
-    if (BuoyRingMesh && BobAmplitudeCm > 0.0f && BobFrequencyHz > 0.0f)
+    if (VisualStyle == EAcousticBeaconVisualStyle::WaterBuoy)
     {
-        const float OffsetZ = FMath::Sin(ElapsedBobTime * BobFrequencyHz * TWO_PI) * BobAmplitudeCm;
-        BuoyRingMesh->SetRelativeLocation(FVector(0.0, 0.0, 4.0 + OffsetZ));
+        if (BuoyRingMesh && BobAmplitudeCm > 0.0f && BobFrequencyHz > 0.0f)
+        {
+            const float OffsetZ = FMath::Sin(ElapsedBobTime * BobFrequencyHz * TWO_PI) * BobAmplitudeCm;
+            BuoyRingMesh->SetRelativeLocation(FVector(0.0, 0.0, 4.0 + OffsetZ));
+        }
+    }
+    else if (bIsActive && ClockSecondHandMesh && ClockMinuteHandMesh)
+    {
+        const int32 TickStep = FMath::FloorToInt(ElapsedBobTime);
+        if (TickStep != LastClockTickStep)
+        {
+            LastClockTickStep = TickStep;
+            const float SecondAngleDeg = static_cast<float>(TickStep % 60) * 6.0f;
+            const float MinuteAngleDeg = static_cast<float>(TickStep) * 0.1f;
+            ClockSecondHandMesh->SetRelativeRotation(FRotator(0.0, 0.0, -SecondAngleDeg));
+            ClockMinuteHandMesh->SetRelativeRotation(FRotator(0.0, 0.0, -MinuteAngleDeg));
+        }
     }
 
     const UWorld* World = GetWorld();
@@ -214,14 +261,50 @@ void AAcousticSurfaceBeacon::StartBeaconPlayback()
 
 void AAcousticSurfaceBeacon::UpdateVisualIndicators()
 {
+    const bool bIsClock = VisualStyle == EAcousticBeaconVisualStyle::TickingClock;
+
+    if (BuoyRingMesh)
+    {
+        BuoyRingMesh->SetVisibility(!bIsClock);
+    }
+    if (SpeakerDomeMesh)
+    {
+        SpeakerDomeMesh->SetVisibility(!bIsClock);
+    }
+    if (ClockFaceMesh)
+    {
+        ClockFaceMesh->SetVisibility(bIsClock);
+    }
+    if (ClockMinuteHandMesh)
+    {
+        ClockMinuteHandMesh->SetVisibility(bIsClock);
+    }
+    if (ClockSecondHandMesh)
+    {
+        ClockSecondHandMesh->SetVisibility(bIsClock);
+    }
+
+    if (BeaconAudioComponent)
+    {
+        BeaconAudioComponent->AttachToComponent(
+            bIsClock ? static_cast<USceneComponent*>(SceneRoot) : static_cast<USceneComponent*>(BuoyRingMesh),
+            FAttachmentTransformRules::KeepRelativeTransform);
+        BeaconAudioComponent->SetRelativeLocation(bIsClock ? FVector(16.0, 0.0, 120.0) : FVector(0.0, 0.0, 260.0));
+    }
+
     if (BeaconLight)
     {
         BeaconLight->SetVisibility(bIsActive);
+        BeaconLight->SetLightColor(bIsClock ? FColor(255, 225, 160) : FColor(255, 175, 70));
+        BeaconLight->SetRelativeLocation(bIsClock ? FVector(45.0, 0.0, 155.0) : FVector(0.0, 0.0, 340.0));
     }
     if (BeaconLabel)
     {
-        BeaconLabel->SetText(LabelText.IsEmpty()
-            ? NSLOCTEXT("AcousticSurfaceBeacon", "DefaultLabel", "Water Surface\r\nAudio Beacon")
-            : LabelText);
+        BeaconLabel->SetRelativeLocation(bIsClock ? FVector(16.0, 0.0, 200.0) : FVector(0.0, 0.0, 88.0));
+        BeaconLabel->SetText(!LabelText.IsEmpty()
+            ? LabelText
+            : (bIsClock
+                ? NSLOCTEXT("AcousticSurfaceBeacon", "DefaultClockLabel", "Ticking Clock\r\nAudio Source")
+                : NSLOCTEXT("AcousticSurfaceBeacon", "DefaultLabel", "Water Surface\r\nClock Beacon")));
     }
 }
