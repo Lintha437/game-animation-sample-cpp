@@ -96,9 +96,8 @@ UAudioComponent* UAcousticAudioLibrary::PlaySpatialSoundAtLocation(
     USoundAttenuation* EffectiveAttenuation = AttenuationOverride
         ? AttenuationOverride
         : (AcousticSubsystem ? AcousticSubsystem->GetAcousticAttenuation() : nullptr);
-    const float InitialVolume = AcousticSubsystem
-        ? VolumeMultiplier * UAcousticAudioSubsystem::GetGlobalVolumeMultiplier()
-        : VolumeMultiplier;
+    const float EmitterGain = VolumeMultiplier * UAcousticAudioSubsystem::GetEmitterVolumeMultiplier();
+    const float InitialVolume = EmitterGain * UAcousticAudioSubsystem::GetGlobalVolumeMultiplier();
 
     UAudioComponent* AudioComponent = UGameplayStatics::SpawnSoundAtLocation(
         World,
@@ -117,7 +116,7 @@ UAudioComponent* UAcousticAudioLibrary::PlaySpatialSoundAtLocation(
         AudioComponent->bAllowSpatialization = true;
         if (AcousticSubsystem)
         {
-            AcousticSubsystem->RegisterSpatialAudioComponent(AudioComponent, VolumeMultiplier);
+            AcousticSubsystem->RegisterSpatialAudioComponent(AudioComponent, EmitterGain);
         }
     }
     return AudioComponent;
@@ -148,9 +147,8 @@ UAudioComponent* UAcousticAudioLibrary::PlaySpatialSoundAttached(
     USoundAttenuation* EffectiveAttenuation = AttenuationOverride
         ? AttenuationOverride
         : (AcousticSubsystem ? AcousticSubsystem->GetAcousticAttenuation() : nullptr);
-    const float InitialVolume = AcousticSubsystem
-        ? VolumeMultiplier * UAcousticAudioSubsystem::GetGlobalVolumeMultiplier()
-        : VolumeMultiplier;
+    const float EmitterGain = VolumeMultiplier * UAcousticAudioSubsystem::GetEmitterVolumeMultiplier();
+    const float InitialVolume = EmitterGain * UAcousticAudioSubsystem::GetGlobalVolumeMultiplier();
 
     UAudioComponent* AudioComponent = UGameplayStatics::SpawnSoundAttached(
         Sound,
@@ -172,7 +170,7 @@ UAudioComponent* UAcousticAudioLibrary::PlaySpatialSoundAttached(
         AudioComponent->bAllowSpatialization = true;
         if (AcousticSubsystem)
         {
-            AcousticSubsystem->RegisterSpatialAudioComponent(AudioComponent, VolumeMultiplier);
+            AcousticSubsystem->RegisterSpatialAudioComponent(AudioComponent, EmitterGain);
         }
     }
     return AudioComponent;

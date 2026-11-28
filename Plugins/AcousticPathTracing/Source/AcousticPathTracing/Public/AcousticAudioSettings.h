@@ -57,13 +57,21 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Physics", meta = (ClampMin = "500.0", ClampMax = "25000.0"))
     float MaxEnvironmentRayCm = 6500.0f;
 
-    /** Distance beyond which tracked world audio components are muted cleanly (cm). */
-    UPROPERTY(Config, EditAnywhere, Category = "Physics", meta = (ClampMin = "500.0", ClampMax = "25000.0"))
-    float MaxAudibleSourceTraceCm = 4200.0f;
+    /** Maximum outer trace radius cap for safety on huge worlds (cm); actual cutoff uses MinAudibleAmplitudeThreshold. */
+    UPROPERTY(Config, EditAnywhere, Category = "Physics", meta = (ClampMin = "1000.0", ClampMax = "50000.0"))
+    float MaxAudibleSourceTraceCm = 20000.0f;
 
-    /** Global output volume multiplier applied across tracked spatial sounds and early reflections. */
+    /** Minimum attenuated linear amplitude below which a spatial sound stops propagating (smoothly tapered). */
+    UPROPERTY(Config, EditAnywhere, Category = "Physics", meta = (ClampMin = "0.00005", ClampMax = "0.1"))
+    float MinAudibleAmplitudeThreshold = 0.003f;
+
+    /** Default source emission volume multiplier applied at emitters (4.0 = 4x emitter-side gain). */
+    UPROPERTY(Config, EditAnywhere, Category = "Emitter", meta = (ClampMin = "0.05", ClampMax = "16.0"))
+    float EmitterVolumeMultiplier = 4.0f;
+
+    /** Listener/receiver-side global output volume scale (kept at 1.0 so amplification happens at emitters). */
     UPROPERTY(Config, EditAnywhere, Category = "Output", meta = (ClampMin = "0.05", ClampMax = "16.0"))
-    float GlobalVolumeMultiplier = 4.0f;
+    float GlobalVolumeMultiplier = 1.0f;
 
     /** Socket name used for left-foot Foley attachments when the skeletal mesh defines it. */
     UPROPERTY(Config, EditAnywhere, Category = "Foley")

@@ -58,6 +58,10 @@ struct ACOUSTICPATHTRACING_API FAcousticEnvironmentState
     /** High-frequency reflection retention factor [0..1]. */
     UPROPERTY(BlueprintReadOnly, Category = "Acoustic Audio")
     float GainHF = 0.70f;
+
+    /** True when either the listener camera or the possessed pawn's head/ears are submerged in water. */
+    UPROPERTY(BlueprintReadOnly, Category = "Acoustic Audio")
+    bool bListenerSubmerged = false;
 };
 
 /**
@@ -91,6 +95,22 @@ struct ACOUSTICPATHTRACING_API FAcousticSourcePathResult
     /** Dynamic reverb submix send level accounting for distance, enclosure, and indirect diffraction [0..1]. */
     UPROPERTY(BlueprintReadOnly, Category = "Acoustic Audio")
     float ReverbSendLevel = 0.14f;
+
+    /** Cumulative segment length traversed inside liquid media (cm). */
+    UPROPERTY(BlueprintReadOnly, Category = "Acoustic Audio")
+    float LiquidPathCm = 0.0f;
+
+    /** Number of air<->liquid boundary crossings along the evaluated propagation path. */
+    UPROPERTY(BlueprintReadOnly, Category = "Acoustic Audio")
+    int32 AirLiquidInterfaceCount = 0;
+
+    /** Estimated post-spreading and post-absorption relative amplitude before audibility culling. */
+    UPROPERTY(BlueprintReadOnly, Category = "Acoustic Audio")
+    float EffectivePropagatedAmplitude = 1.0f;
+
+    /** True when the attenuated amplitude fell below MinAudibleAmplitudeThreshold and propagation stopped. */
+    UPROPERTY(BlueprintReadOnly, Category = "Acoustic Audio")
+    bool bBelowAudibleThreshold = false;
 
     /** True when the acoustic trace completed against valid listener and source coordinates. */
     UPROPERTY(BlueprintReadOnly, Category = "Acoustic Audio")

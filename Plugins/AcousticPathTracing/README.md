@@ -9,12 +9,12 @@ It has zero dependencies on any specific host project or game module. Every proj
 ## Features
 
 - **Client-Only Execution**: `UAcousticAudioSubsystem` initializes only on game and PIE worlds with an active local listener (`IsRunningDedicatedServer() == false`), skipping dedicated server ticks and traces automatically.
-- **Physical Spatial Attenuation & HRTF**: Configures `USoundAttenuation` (`NaturalSound` distance rolloff, HRTF binaural spatialization, linear air-absorption low-pass filtering, native `ECC_Visibility` occlusion, listener focus attenuation, and optional submix sends).
-- **Spherical Listener Environment Probes**: Traces amortized Fibonacci-sphere probe rays (`26` directions, `9` rays/tick) around the local audio listener against `ECC_Visibility` solids and `APhysicsVolume::bWaterVolume` liquids to derive enclosure ratio, overhead ceiling ratio, mean free path, and asymmetric `P75 - P25` arrival spread.
+- **Physical Spatial Attenuation & HRTF**: Configures `USoundAttenuation` (`Inverse` physical `1/r` distance rolloff without hard distance cutoffs, HRTF binaural spatialization, linear air-absorption low-pass filtering, native `ECC_Visibility` occlusion, listener focus attenuation, and optional submix sends).
+- **Spherical Listener Environment Probes**: Traces amortized Fibonacci-sphere probe rays (`26` directions, `9` rays/tick) around the local audio listener (routing to the Pawn head/ears whenever the player Pawn head submerges inside an `AWaterBody` or `APhysicsVolume(bWaterVolume)`) against `ECC_Visibility` solids and liquids to derive enclosure ratio, overhead ceiling ratio, mean free path, and asymmetric `P75 - P25` arrival spread.
 - **Dynamic Reverb Synthesis**: Drives either a project-assigned `USubmixEffectReverbPreset` or a procedural `UReverbEffect` on the active `FAudioDevice` to transition smoothly between dry outdoor air, semi-enclosed courtyards, spacious stone/concrete halls, and submerged underwater acoustics.
 - **1-Hop Speed-of-Sound Early Reflections**: Emits `14` omnidirectional source probes per transient non-looping sound, computes direct-vs-reflected path delay (`34,300 cm/s` in air, `148,000 cm/s` in water), differentiates solid (`UPhysicalMaterial` restitution & density) from liquid interfaces, and traces return-path obstruction from each reflection hit back to the listener.
-- **Physical Obstruction & Medium Transmission**: Combines architectural Mass Law attenuation (`TL` scaling with measured forward-to-reverse barrier thickness and `UPhysicalMaterial::Density`), Rayleigh acoustic impedance mismatch across air-to-liquid crossings, exponential bulk air/viscous water absorption, and 4-point lateral/overhead edge diffraction.
-- **360° Stereo Orbit Emitter (`AOrbitAudioEmitter`)**: Replicated test actor carrying a visible orbiting beacon and spatial audio component around a center marker, with optional button toggling.
+- **Physical Obstruction & Medium Transmission**: Combines architectural Mass Law attenuation (`TL` scaling with measured forward-to-reverse barrier thickness and `UPhysicalMaterial::Density`), Rayleigh acoustic impedance mismatch across air-to-liquid crossings, exponential bulk air/viscous water absorption, amplitude-threshold termination (`MinAudibleAmplitudeThreshold`), and 4-point lateral/overhead edge diffraction.
+- **360° Stereo Orbit Emitter (`AOrbitAudioEmitter`) & Water Surface Beacon (`AAcousticSurfaceBeacon`)**: Replicated test actors carrying visible spatial emitter markers driven at emitter-side `4.0x` source gain (`EmitterVolumeMultiplier`).
 
 ---
 
@@ -28,6 +28,7 @@ It has zero dependencies on any specific host project or game module. Every proj
 | [`Source/AcousticPathTracing/Public/AcousticAudioSubsystem.h`](Source/AcousticPathTracing/Public/AcousticAudioSubsystem.h) | Client-side `UTickableWorldSubsystem` managing environment probes, reverb synthesis, component discovery, and 1-hop reflections |
 | [`Source/AcousticPathTracing/Public/AcousticAudioLibrary.h`](Source/AcousticPathTracing/Public/AcousticAudioLibrary.h) | Blueprint & C++ static helpers for spawning tracked 3D spatial sounds and socket-attached Foley |
 | [`Source/AcousticPathTracing/Public/OrbitAudioEmitter.h`](Source/AcousticPathTracing/Public/OrbitAudioEmitter.h) | Replicated 360-degree orbiting spatial audio emitter actor for binaural HRTF validation |
+| [`Source/AcousticPathTracing/Public/AcousticSurfaceBeacon.h`](Source/AcousticPathTracing/Public/AcousticSurfaceBeacon.h) | Visible surface-floating acoustic emitter beacon for air-to-water boundary and pool tests |
 | [`Source/AcousticPathTracing/Private/Tests/AcousticAudioTests.cpp`](Source/AcousticPathTracing/Private/Tests/AcousticAudioTests.cpp) | Automation tests (`AcousticPathTracing.Audio.AcousticPathTracing`) covering all static physics and world-trace behaviors |
 
 ---
@@ -96,12 +97,12 @@ ReverbPresetAsset=/Game/Audio/Mix/Effects/YourReverbPreset.YourReverbPreset
 AirSoundSpeedCmPerSec=34300.0
 LiquidSoundSpeedCmPerSec=148000.0
 MaxEnvironmentRayCm=6500.0
-MaxAudibleSourceTraceCm=4200.0
-GlobalVolumeMultiplier=4.0
+MaxAudibleSourceTraceCm=20000.0
+MinAudibleAmplitudeThreshold=0.003
+EmitterVolumeMultiplier=4.0
+GlobalVolumeMultiplier=1.0
 LeftFootSocketName=foot_l
 RightFootSocketName=foot_r
-+DefaultOrbitSoundAssets=/Game/Audio/SFX/Step01.Step01
-+DefaultOrbitSoundAssets=/Game/Audio/SFX/Step02.Step02
 ```
 
 ---
@@ -110,7 +111,7 @@ RightFootSocketName=foot_r
 
 ### Automatic World Emitter Discovery
 
-Once `UAcousticAudioSubsystem` is active in a client or standalone world, any playing 3D `UAudioComponent` with `bAllowSpatialization = true` and `bIsUISound = false` (whose sound asset does not match `AmbientExclusionPathFragments`) is discovered automatically within `0.10 s`, bound to the configured/procedural spatial `USoundAttenuation`, scaled by `GlobalVolumeMultiplier` (`4.0` by default to compensate for physical attenuation and occlusion losses), and continuously updated with occlusion, diffraction, medium transmission loss, and reflections.
+Once `UAcousticAudioSubsystem` is active in a client or standalone world, any playing 3D `UAudioComponent` with `bAllowSpatialization = true` and `bIsUISound = false` (whose sound asset does not match `AmbientExclusionPathFragments`) is discovered automatically within `0.10 s`, bound to the configured/procedural spatial `USoundAttenuation`, combined with `EmitterVolumeMultiplier` (`4.0` applied at the emitter side while `GlobalVolumeMultiplier` stays `1.0`), and continuously updated with occlusion, diffraction, medium transmission loss, threshold-based propagation cutoff, and reflections.
 
 ### Blueprint Usage
 

@@ -265,6 +265,7 @@ void AOrbitAudioEmitter::EmitNextBeat()
     }
 
     OrbitAudioComponent->SetSound(SelectedSound);
+    OrbitAudioComponent->SetVolumeMultiplier(BaseVolumeMultiplier * UAcousticAudioSubsystem::GetGlobalVolumeMultiplier());
     if (UAcousticAudioSubsystem* AcousticSubsystem = World->GetSubsystem<UAcousticAudioSubsystem>())
     {
         if (!OrbitAudioComponent->AttenuationSettings)
@@ -272,10 +273,6 @@ void AOrbitAudioEmitter::EmitNextBeat()
             OrbitAudioComponent->SetAttenuationSettings(AcousticSubsystem->GetAcousticAttenuation());
         }
         AcousticSubsystem->RegisterSpatialAudioComponent(OrbitAudioComponent, BaseVolumeMultiplier);
-    }
-    else
-    {
-        OrbitAudioComponent->SetVolumeMultiplier(BaseVolumeMultiplier * UAcousticAudioSubsystem::GetGlobalVolumeMultiplier());
     }
     OrbitAudioComponent->Play(0.0f);
 }

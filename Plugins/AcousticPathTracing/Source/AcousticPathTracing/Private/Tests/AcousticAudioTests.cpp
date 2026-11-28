@@ -1,6 +1,7 @@
 #include "AcousticAudioLibrary.h"
 #include "AcousticAudioSettings.h"
 #include "AcousticAudioSubsystem.h"
+#include "AcousticSurfaceBeacon.h"
 #include "OrbitAudioEmitter.h"
 
 #include "Components/AudioComponent.h"
@@ -147,8 +148,35 @@ bool FAcousticPathTracingTest::RunTest(const FString& Parameters)
                 SharedAttenuation->Attenuation.bSpatialize != 0);
         }
 
-        TestEqual(TEXT("Default global volume multiplier is 4.0"),
-            UAcousticAudioSubsystem::GetGlobalVolumeMultiplier(), 4.0f);
+        TestEqual(TEXT("Default receiver/global volume multiplier is 1.0"),
+            UAcousticAudioSubsystem::GetGlobalVolumeMultiplier(), 1.0f);
+        TestEqual(TEXT("Default emitter-side volume multiplier is 4.0"),
+            UAcousticAudioSubsystem::GetEmitterVolumeMultiplier(), 4.0f);
+
+        const float SpreadInner = UAcousticAudioSubsystem::ComputeSphericalSpreadingGain(50.0f);
+        const float Spread5m = UAcousticAudioSubsystem::ComputeSphericalSpreadingGain(500.0f);
+        const float Spread50m = UAcousticAudioSubsystem::ComputeSphericalSpreadingGain(5000.0f);
+        const float Spread100m = UAcousticAudioSubsystem::ComputeSphericalSpreadingGain(10000.0f);
+        TestEqual(TEXT("Spreading gain at InnerRadius is 1.0"), SpreadInner, 1.0f);
+        TestTrue(TEXT("Continuous spherical spreading decays monotonically past 4200 cm without distance cliff"),
+            Spread5m > Spread50m && Spread50m > Spread100m && Spread100m > 0.0f);
+
+        const FAcousticSourcePathResult Mid4xResult = UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
+            *World, FVector(-6000.0, 0.0, 100.0), ListenerLoc, OpenState, Ignored, 4.0f, false);
+        TestFalse(TEXT("4x emitter remains above audibility cutoff at 60m in clear air"), Mid4xResult.bBelowAudibleThreshold);
+        TestTrue(TEXT("4x emitter maintains positive transmission past 42m in clear air"), Mid4xResult.TransmissionGain > 0.0f);
+
+        const FAcousticSourcePathResult ExtremeDistResult = UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
+            *World, FVector(-45000.0, 0.0, 100.0), ListenerLoc, OpenState, Ignored, 1.0f, false);
+        TestTrue(TEXT("Source propagation terminates once attenuated amplitude drops below threshold"),
+            ExtremeDistResult.bBelowAudibleThreshold && ExtremeDistResult.TransmissionGain == 0.0f);
+
+        const FAcousticSourcePathResult SubmergedHeadResult = UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
+            *World, NearSourceLoc, ListenerLoc, OpenState, Ignored, 4.0f, true);
+        TestTrue(TEXT("Submerged listener head enforces air->water boundary and underwater muffling (< 700 Hz)"),
+            SubmergedHeadResult.AirLiquidInterfaceCount >= 1 &&
+            SubmergedHeadResult.LiquidPathCm > 0.0f &&
+            SubmergedHeadResult.LowPassCutoffHz <= 680.0f);
 
         USoundWave* DummyWave = NewObject<USoundWave>();
         DummyWave->Duration = 0.5f;
@@ -156,16 +184,16 @@ bool FAcousticPathTracingTest::RunTest(const FString& Parameters)
         AudioComp->SetSound(DummyWave);
         AudioComp->bAllowSpatialization = true;
         AudioComp->RegisterComponent();
-        AcousticSubsystem->RegisterSpatialAudioComponent(AudioComp, 1.0f);
+        AcousticSubsystem->RegisterSpatialAudioComponent(AudioComp, 4.0f);
         TestNotNull(TEXT("Registered AudioComponent receives acoustic AttenuationSettings"),
             AudioComp->AttenuationSettings.Get());
-        TestTrue(TEXT("Registered AudioComponent applies 4x global volume multiplier"),
+        TestTrue(TEXT("Registered AudioComponent preserves 4x emitter volume multiplier"),
             FMath::IsNearlyEqual(AudioComp->VolumeMultiplier, 4.0f, 1e-3f));
 
         // Simulate re-discovery of an already-scaled component after a tick cleanup without BaseVolumeOverride.
         AcousticSubsystem->Tick(0.05f);
         AcousticSubsystem->RegisterSpatialAudioComponent(AudioComp);
-        TestTrue(TEXT("Re-registering scaled AudioComponent does not compound global volume multiplier"),
+        TestTrue(TEXT("Re-registering scaled AudioComponent does not compound volume multiplier"),
             FMath::IsNearlyEqual(AudioComp->VolumeMultiplier, 4.0f, 1e-3f));
 
         if (World->GetAudioDeviceRaw() != nullptr)
@@ -175,10 +203,18 @@ bool FAcousticPathTracingTest::RunTest(const FString& Parameters)
             TestNotNull(TEXT("Spatial helper spawns AudioComponent when audio device is active"), Spawned);
             if (Spawned)
             {
-                TestTrue(TEXT("Spawned spatial sound applies 4x global volume multiplier"),
+                TestTrue(TEXT("Spawned spatial sound applies 4x emitter volume multiplier at spawn"),
                     FMath::IsNearlyEqual(Spawned->VolumeMultiplier, 4.0f, 1e-3f));
             }
         }
+    }
+
+    if (AAcousticSurfaceBeacon* SurfaceBeacon = World->SpawnActor<AAcousticSurfaceBeacon>())
+    {
+        TestTrue(TEXT("Surface beacon defaults to 4x emitter source volume"),
+            FMath::IsNearlyEqual(SurfaceBeacon->SourceVolumeMultiplier, 4.0f, 1e-3f));
+        TestTrue(TEXT("Surface beacon creates spatial audio component"),
+            SurfaceBeacon->FindComponentByClass<UAudioComponent>() != nullptr);
     }
 
     if (AOrbitAudioEmitter* Emitter = World->SpawnActor<AOrbitAudioEmitter>())
