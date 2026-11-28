@@ -578,6 +578,95 @@ namespace
             OutLowPassCutoffHz);
     }
 
+    void EvaluateAirDetourPaths(
+        const UWorld& World,
+        const FVector& SourceTraceOrigin,
+        const FVector& ListenerLocation,
+        const FCollisionQueryParams& Params,
+        float DirectDistanceCm,
+        bool& OutHasOpenAirPath,
+        float& OutOpenPathFraction,
+        float& OutBestDetourRatio)
+    {
+        const FVector Delta = ListenerLocation - SourceTraceOrigin;
+        const FVector Forward = Delta.GetSafeNormal();
+        FVector Side = FVector::CrossProduct(Forward, FVector::UpVector).GetSafeNormal();
+        if (Side.IsNearlyZero())
+        {
+            Side = FVector::RightVector;
+        }
+        const FVector Up = FVector::CrossProduct(Side, Forward).GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+
+        const FVector QuarterPt = FMath::Lerp(SourceTraceOrigin, ListenerLocation, 0.25);
+        const FVector MidPt = FMath::Lerp(SourceTraceOrigin, ListenerLocation, 0.50);
+        const FVector ThreeQuarterPt = FMath::Lerp(SourceTraceOrigin, ListenerLocation, 0.75);
+
+        TArray<FVector, TInlineAllocator<24>> SingleHopProbes;
+        for (const float LateralCm : { 75.0f, -75.0f, 160.0f, -160.0f, 280.0f, -280.0f, 420.0f, -420.0f })
+        {
+            SingleHopProbes.Add(MidPt + Side * LateralCm);
+        }
+        for (const float LateralCm : { 160.0f, -160.0f, 320.0f, -320.0f })
+        {
+            SingleHopProbes.Add(QuarterPt + Side * LateralCm);
+            SingleHopProbes.Add(ThreeQuarterPt + Side * LateralCm);
+        }
+        for (const float VerticalCm : { 75.0f, 160.0f, 280.0f })
+        {
+            SingleHopProbes.Add(MidPt + Up * VerticalCm);
+        }
+        SingleHopProbes.Add(MidPt + Side * 180.0 + Up * 160.0);
+        SingleHopProbes.Add(MidPt - Side * 180.0 + Up * 160.0);
+        SingleHopProbes.Add(MidPt + Side * 320.0 + Up * 240.0);
+        SingleHopProbes.Add(MidPt - Side * 320.0 + Up * 240.0);
+
+        int32 ClearPaths = 0;
+        const float SafeDirectCm = FMath::Max(25.0f, DirectDistanceCm);
+        float BestDetourLengthCm = MAX_flt;
+
+        for (const FVector& Probe : SingleHopProbes)
+        {
+            if (!IsBlockedByWorldGeometry(World, SourceTraceOrigin, Probe, Params) &&
+                !IsBlockedByWorldGeometry(World, Probe, ListenerLocation, Params))
+            {
+                ++ClearPaths;
+                const float PathLen = static_cast<float>(
+                    (Probe - SourceTraceOrigin).Size() + (ListenerLocation - Probe).Size());
+                BestDetourLengthCm = FMath::Min(BestDetourLengthCm, PathLen);
+            }
+        }
+
+        // Check two-hop doorway/corridor air paths around elongated off-center obstacles.
+        const FVector TwoHopOffsets[6] = {
+            Side * 180.0,
+            -Side * 180.0,
+            Side * 320.0,
+            -Side * 320.0,
+            Up * 180.0,
+            Up * 300.0,
+        };
+        for (const FVector& Offset : TwoHopOffsets)
+        {
+            const FVector P1 = SourceTraceOrigin + Offset;
+            const FVector P2 = ListenerLocation + Offset;
+            if (!IsBlockedByWorldGeometry(World, SourceTraceOrigin, P1, Params) &&
+                !IsBlockedByWorldGeometry(World, P1, P2, Params) &&
+                !IsBlockedByWorldGeometry(World, P2, ListenerLocation, Params))
+            {
+                ++ClearPaths;
+                const float PathLen = static_cast<float>(
+                    (P1 - SourceTraceOrigin).Size() + (P2 - P1).Size() + (ListenerLocation - P2).Size());
+                BestDetourLengthCm = FMath::Min(BestDetourLengthCm, PathLen);
+            }
+        }
+
+        OutHasOpenAirPath = ClearPaths > 0;
+        OutOpenPathFraction = FMath::Clamp(static_cast<float>(ClearPaths) / 8.0f, 0.0f, 1.0f);
+        OutBestDetourRatio = OutHasOpenAirPath
+            ? FMath::Max(1.0f, BestDetourLengthCm / SafeDirectCm)
+            : 4.0f;
+    }
+
     TArray<FEarlyReflectionTap> BuildEarlyReflectionTaps(
         const UWorld& World,
         const FVector& SourceLocation,
@@ -763,6 +852,13 @@ void UAcousticAudioSubsystem::Deinitialize()
         }
         bReverbActivated = false;
     }
+
+    if (APlayerController* PC = ActiveListenerPC.Get())
+    {
+        PC->ClearAudioListenerOverride();
+        PC->ClearAudioListenerAttenuationOverride();
+    }
+    ActiveListenerPC.Reset();
 
     if (ReverbPresetAsset && bHasSavedReverbSettings &&
         SavedReverbSettingsSnapshot.Num() == sizeof(FSubmixEffectReverbSettings))
@@ -1157,51 +1253,63 @@ FAcousticSourcePathResult UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
 
     if (!bDirectBlocked)
     {
+        Result.bHasOpenAirPath = true;
+        Result.BestAirDetourRatio = 1.0f;
         Result.DiffractionVisibility = 1.0f;
         Result.TransmissionGain = SegmentGain;
         Result.LowPassCutoffHz = SegmentCutoffHz;
     }
     else
     {
-        const float PreDiffractionAmplitude = SafeSourceVol * SpreadingGain * FMath::Max(SegmentGain, 0.35f);
+        const float PreDiffractionAmplitude = SafeSourceVol * SpreadingGain * FMath::Max(SegmentGain, 0.55f);
         if (PreDiffractionAmplitude <= MinThreshold * 0.5f)
         {
+            Result.bHasOpenAirPath = false;
+            Result.BestAirDetourRatio = 4.0f;
             Result.DiffractionVisibility = 0.0f;
             Result.TransmissionGain = SegmentGain;
             Result.LowPassCutoffHz = SegmentCutoffHz;
         }
         else
         {
-            const FVector Forward = Delta.GetSafeNormal();
-            const FVector Side = FVector::CrossProduct(Forward, FVector::UpVector).GetSafeNormal();
-            const FVector MidPoint = (SourceTraceOrigin + ListenerLocation) * 0.5;
-            const FVector Probes[4] = {
-                MidPoint + Side * 85.0,
-                MidPoint - Side * 85.0,
-                MidPoint + FVector(0.0, 0.0, 100.0),
-                SourceTraceOrigin + FVector(0.0, 0.0, 80.0),
-            };
+            bool bOpenAirPath = false;
+            float OpenPathFraction = 0.0f;
+            float BestDetourRatio = 4.0f;
+            EvaluateAirDetourPaths(
+                World, SourceTraceOrigin, ListenerLocation, Params, Result.DistanceCm,
+                bOpenAirPath, OpenPathFraction, BestDetourRatio);
 
-            int32 ClearPaths = 0;
-            for (const FVector& Probe : Probes)
+            Result.bHasOpenAirPath = bOpenAirPath;
+            Result.BestAirDetourRatio = BestDetourRatio;
+
+            if (bOpenAirPath)
             {
-                if (!IsBlockedByWorldGeometry(World, SourceTraceOrigin, Probe, Params) &&
-                    !IsBlockedByWorldGeometry(World, Probe, ListenerLocation, Params))
+                // Partial obstacle: open air propagation remains available around/over the barrier -> smaller attenuation.
+                Result.DiffractionVisibility = FMath::Clamp(FMath::Max(OpenPathFraction, 0.35f), 0.0f, 1.0f);
+                const float StretchFactor = FMath::Pow(1.0f / FMath::Clamp(BestDetourRatio, 1.0f, 4.0f), 0.50f);
+                float AirDetourGain = FMath::Clamp(
+                    StretchFactor * FMath::Lerp(0.56f, 0.86f, OpenPathFraction),
+                    0.46f,
+                    0.86f);
+                if (bEndpointInWater || LiquidPathCm > 1.0f || AirLiquidInterfaces > 0)
                 {
-                    ++ClearPaths;
+                    float MediumOnlyGain = 1.0f;
+                    float MediumOnlyCutoff = 20000.0f;
+                    EvaluateSegmentTransmissionPhysics(
+                        Result.DistanceCm, 0.0f, 2.4f, 0, LiquidPathCm, AirLiquidInterfaces,
+                        MediumOnlyGain, MediumOnlyCutoff);
+                    AirDetourGain *= MediumOnlyGain;
                 }
+                Result.TransmissionGain = FMath::Clamp(FMath::Max(SegmentGain, AirDetourGain), 0.0f, 0.90f);
+                Result.LowPassCutoffHz = FMath::Lerp(3200.0f, 8400.0f, OpenPathFraction);
             }
-            Result.DiffractionVisibility = static_cast<float>(ClearPaths) / 4.0f;
-
-            const float DiffractionGain = Result.DiffractionVisibility * 0.42f;
-            Result.TransmissionGain = FMath::Clamp(
-                FMath::Max(SegmentGain, SegmentGain + DiffractionGain * 0.55f),
-                0.0f,
-                0.82f);
-            const float DiffractedCutoffHz = Result.DiffractionVisibility > 0.0f
-                ? FMath::Lerp(SegmentCutoffHz, bEndpointInWater ? 680.0f : 4400.0f, Result.DiffractionVisibility * 0.70f)
-                : SegmentCutoffHz;
-            Result.LowPassCutoffHz = FMath::Min(20000.0f, DiffractedCutoffHz);
+            else
+            {
+                // Complete obstacle with no air path anywhere -> heavy solid Mass-Law attenuation and muffling.
+                Result.DiffractionVisibility = 0.0f;
+                Result.TransmissionGain = SegmentGain;
+                Result.LowPassCutoffHz = SegmentCutoffHz;
+            }
         }
     }
 
@@ -1446,31 +1554,36 @@ bool UAcousticAudioSubsystem::ResolveListenerReception(
 
     for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
     {
-        const APlayerController* PC = It->Get();
+        APlayerController* PC = It->Get();
         if (!PC || !PC->IsLocalController())
         {
             continue;
         }
 
-        FVector RightDir = FVector::RightVector;
-        PC->GetAudioListenerPosition(OutCameraLocation, OutForward, RightDir);
+        FRotator ViewRotation = FRotator::ZeroRotator;
+        PC->GetPlayerViewPoint(OutCameraLocation, ViewRotation);
+        OutForward = ViewRotation.Vector();
         OutListenerPawn = PC->GetPawn();
-        OutEffectiveEarLocation = OutCameraLocation;
         OutHeadSubmerged = false;
 
         if (OutListenerPawn)
         {
             const FVector HeadLoc = ResolvePawnHeadLocation(*OutListenerPawn);
+            OutEffectiveEarLocation = HeadLoc;
+            PC->SetAudioListenerOverride(nullptr, HeadLoc, ViewRotation);
+            PC->SetAudioListenerAttenuationOverride(nullptr, HeadLoc);
+            ActiveListenerPC = PC;
+
             float HeadWaterZ = 0.0f;
             float HeadImmersion = 0.0f;
             if (EvaluateWaterSubmersionAtPoint(*World, HeadLoc, HeadWaterZ, HeadImmersion))
             {
                 OutHeadSubmerged = true;
-                OutEffectiveEarLocation = HeadLoc;
             }
         }
-        if (!OutHeadSubmerged)
+        else
         {
+            OutEffectiveEarLocation = OutCameraLocation;
             float CamWaterZ = 0.0f;
             float CamImmersion = 0.0f;
             if (EvaluateWaterSubmersionAtPoint(*World, OutCameraLocation, CamWaterZ, CamImmersion))
@@ -1508,7 +1621,7 @@ void UAcousticAudioSubsystem::SampleListenerEnvironment(
     }
     const FCollisionQueryParams Params = BuildAcousticTraceParams(Ignored);
 
-    const FVector ProbeBase = bHeadSubmerged ? EffectiveEarLocation : (ListenerLocation + FVector(0.0, 0.0, 20.0));
+    const FVector ProbeBase = EffectiveEarLocation;
     for (int32 Step = 0; Step < RaysPerTick; ++Step)
     {
         const int32 Index = ProbeCursor % ProbeDirections.Num();
@@ -1586,7 +1699,6 @@ void UAcousticAudioSubsystem::SampleListenerEnvironment(
     float WaterSurfaceZ = 0.0f;
     float WaterImmersionCm = 0.0f;
     const bool bSubmerged = bHeadSubmerged ||
-        EvaluateWaterSubmersionAtPoint(*World, ListenerLocation, WaterSurfaceZ, WaterImmersionCm) ||
         EvaluateWaterSubmersionAtPoint(*World, EffectiveEarLocation, WaterSurfaceZ, WaterImmersionCm);
     TargetEnvironment.bListenerSubmerged = bSubmerged;
     if (bSubmerged)
@@ -1772,7 +1884,7 @@ void UAcousticAudioSubsystem::UpdateTrackedAudioComponent(
     }
     Entry.LastTraceTime = WorldTime;
 
-    const FVector EvalListenerLocation = bHeadSubmerged ? EffectiveEarLocation : CameraLocation;
+    const FVector EvalListenerLocation = EffectiveEarLocation;
     const float MaxTraceCm = GetConfiguredMaxAudibleSourceTraceCm();
     const FVector SourceLocation = Comp->GetComponentLocation();
     const float DirectDistanceCm = static_cast<float>(FVector::Dist(SourceLocation, EvalListenerLocation));

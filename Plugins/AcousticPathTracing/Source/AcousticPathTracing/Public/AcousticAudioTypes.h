@@ -112,6 +112,14 @@ struct ACOUSTICPATHTRACING_API FAcousticSourcePathResult
     UPROPERTY(BlueprintReadOnly, Category = "Acoustic Audio")
     bool bBelowAudibleThreshold = false;
 
+    /** True when a clear open-air direct or diffracted propagation path exists around any obstacles. */
+    UPROPERTY(BlueprintReadOnly, Category = "Acoustic Audio")
+    bool bHasOpenAirPath = true;
+
+    /** Shortest valid open-air detour path length divided by direct distance (1.0 when direct line of sight is clear). */
+    UPROPERTY(BlueprintReadOnly, Category = "Acoustic Audio")
+    float BestAirDetourRatio = 1.0f;
+
     /** True when the acoustic trace completed against valid listener and source coordinates. */
     UPROPERTY(BlueprintReadOnly, Category = "Acoustic Audio")
     bool bEvaluated = false;

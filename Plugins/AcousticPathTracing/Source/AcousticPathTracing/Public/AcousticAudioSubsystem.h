@@ -275,6 +275,7 @@ private:
     FAcousticEnvironmentState CurrentEnvironment;
     TArray<FTrackedAudioEntry> TrackedAudio;
     TMap<FObjectKey, FTrackedComponentVolume> KnownComponentVolumes;
+    mutable TWeakObjectPtr<APlayerController> ActiveListenerPC;
     double LastDiscoveryTime = -10.0;
     bool bAssetsInitialized = false;
     bool bReverbActivated = false;
