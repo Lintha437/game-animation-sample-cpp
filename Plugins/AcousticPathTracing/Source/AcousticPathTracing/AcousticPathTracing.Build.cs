@@ -17,6 +17,7 @@ public class AcousticPathTracing : ModuleRules
         {
             "AudioMixer",
             "DeveloperSettings",
+            "InputCore",
             "PhysicsCore",
             "Water"
         });

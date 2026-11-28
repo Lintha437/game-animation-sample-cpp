@@ -12,12 +12,22 @@ class USoundBase;
 class UStaticMeshComponent;
 class UTextRenderComponent;
 
+/** Visual presentation style for AAcousticSurfaceBeacon instances. */
+UENUM(BlueprintType)
+enum class EAcousticBeaconVisualStyle : uint8
+{
+    /** Floating buoy ring with glowing acoustic transducer dome for water surfaces. */
+    WaterBuoy = 0,
+    /** Analog clock dial bezel with live-ticking hands for indoor/chamber clock acoustic tests. */
+    TickingClock = 1,
+};
+
 /**
- * Visible spatial audio emitter actor designed to float or mount on water surfaces and pool perimeters.
+ * Visible spatial audio emitter actor designed to float on water surfaces or mount as an animated ticking clock.
  *
- * Emits continuous or periodic non-footstep spatial test audio at an emitter-side gain (4x default),
- * automatically registers its UAudioComponent with UAcousticAudioSubsystem, gently bobs on water surfaces,
- * and supports optional LevelButton toggling with replicated activation state.
+ * Emits continuous or periodic clock test audio at an emitter-side gain (4x default),
+ * automatically registers its UAudioComponent with UAcousticAudioSubsystem, gently bobs on water
+ * surfaces or steps its analog second hand, and supports optional LevelButton toggling.
  */
 UCLASS(Blueprintable)
 class ACOUSTICPATHTRACING_API AAcousticSurfaceBeacon : public AActor
@@ -47,6 +57,10 @@ public:
     /** Explicitly enables or disables beacon spatial audio playback. */
     UFUNCTION(BlueprintCallable, Category = "Acoustic Audio|Beacon")
     void SetBeaconActive(bool bActive);
+
+    /** Visual presentation style switching between floating water buoy and ticking analog clock. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Audio|Beacon")
+    EAcousticBeaconVisualStyle VisualStyle = EAcousticBeaconVisualStyle::WaterBuoy;
 
     /** Emitter-side source volume multiplier (4.0 = 4x emission strength before medium attenuation). */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Audio|Beacon", meta = (ClampMin = "0.05", ClampMax = "16.0"))
@@ -80,6 +94,10 @@ public:
     UPROPERTY(EditAnywhere, ReplicatedUsing = OnRep_IsActive, BlueprintReadWrite, Category = "Acoustic Audio|Beacon")
     bool bIsActive = true;
 
+    /** Updates buoy/clock mesh visibility, beacon light color, and label status text. */
+    UFUNCTION(BlueprintCallable, Category = "Acoustic Audio|Beacon")
+    void UpdateVisualIndicators();
+
 protected:
     /** Applies replicated active state changes cleanly to visuals and playback. */
     UFUNCTION()
@@ -87,9 +105,6 @@ protected:
 
     /** Starts or restarts BeaconSoundAsset through the spatialized BeaconAudioComponent. */
     void StartBeaconPlayback();
-
-    /** Updates beacon light visibility and label status text. */
-    void UpdateVisualIndicators();
 
     /** Root anchor component placed on the water surface or test pedestal. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
@@ -115,7 +130,20 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
     TObjectPtr<UAudioComponent> BeaconAudioComponent;
 
+    /** Upright circular clock face visible when VisualStyle is TickingClock. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+    TObjectPtr<UStaticMeshComponent> ClockFaceMesh;
+
+    /** Ticking clock minute hand pivot/bar visible when VisualStyle is TickingClock. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+    TObjectPtr<UStaticMeshComponent> ClockMinuteHandMesh;
+
+    /** Stepping clock second hand ticking 6 degrees per second when VisualStyle is TickingClock. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+    TObjectPtr<UStaticMeshComponent> ClockSecondHandMesh;
+
 private:
     float ElapsedBobTime = 0.0f;
     float RepeatAccumulatorSeconds = 0.0f;
+    int32 LastClockTickStep = -1;
 };

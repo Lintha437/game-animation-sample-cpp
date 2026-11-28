@@ -1,6 +1,7 @@
 #include "AcousticAudioLibrary.h"
 #include "AcousticAudioSettings.h"
 #include "AcousticAudioSubsystem.h"
+#include "AcousticObstructionController.h"
 #include "AcousticSurfaceBeacon.h"
 #include "OrbitAudioEmitter.h"
 
@@ -215,6 +216,69 @@ bool FAcousticPathTracingTest::RunTest(const FString& Parameters)
             FMath::IsNearlyEqual(SurfaceBeacon->SourceVolumeMultiplier, 4.0f, 1e-3f));
         TestTrue(TEXT("Surface beacon creates spatial audio component"),
             SurfaceBeacon->FindComponentByClass<UAudioComponent>() != nullptr);
+        SurfaceBeacon->VisualStyle = EAcousticBeaconVisualStyle::TickingClock;
+        SurfaceBeacon->UpdateVisualIndicators();
+    }
+
+    // Partial baffle with open side/overhead air paths vs completely sealed barrier (zero air path).
+    Wall->Destroy();
+    AActor* PartialBaffle = World->SpawnActor<AActor>();
+    UBoxComponent* PartialBox = NewObject<UBoxComponent>(PartialBaffle);
+    PartialBox->SetBoxExtent(FVector(20.0, 120.0, 120.0));
+    PartialBox->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+    PartialBox->SetCollisionResponseToAllChannels(ECR_Block);
+    PartialBaffle->SetRootComponent(PartialBox);
+    PartialBox->RegisterComponent();
+    PartialBaffle->SetActorLocation(FVector(300.0, 0.0, 100.0));
+
+    const FAcousticSourcePathResult PartialPath = UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
+        *World, FVector(600.0, 0.0, 100.0), ListenerLoc, OpenState, Ignored, 4.0f, false);
+    TestEqual(TEXT("Partial baffle blocks direct LOS ray"), PartialPath.DirectVisibility, 0.0f);
+    TestTrue(TEXT("Partial baffle preserves open air propagation path"), PartialPath.bHasOpenAirPath);
+    TestTrue(TEXT("Open-air detour keeps higher transmission gain (>= 0.44)"), PartialPath.TransmissionGain >= 0.44f);
+    TestTrue(TEXT("Open-air detour preserves brighter high-frequency cutoff (>= 2800 Hz)"),
+        PartialPath.LowPassCutoffHz >= 2800.0f);
+
+    AActor* SealedBarrier = World->SpawnActor<AActor>();
+    UBoxComponent* SealedBox = NewObject<UBoxComponent>(SealedBarrier);
+    SealedBox->SetBoxExtent(FVector(30.0, 1600.0, 1200.0));
+    SealedBox->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+    SealedBox->SetCollisionResponseToAllChannels(ECR_Block);
+    SealedBarrier->SetRootComponent(SealedBox);
+    SealedBox->RegisterComponent();
+    SealedBarrier->SetActorLocation(FVector(300.0, 0.0, 120.0));
+
+    const FAcousticSourcePathResult SealedPath = UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
+        *World, FVector(600.0, 0.0, 100.0), ListenerLoc, LargeHallState, Ignored, 4.0f, false);
+    TestFalse(TEXT("Completely sealed wall eliminates all open air paths"), SealedPath.bHasOpenAirPath);
+    TestTrue(TEXT("Sealed wall causes heavy solid transmission attenuation (< 0.25)"), SealedPath.TransmissionGain < 0.25f);
+    TestTrue(TEXT("Sealed wall strongly muffles high frequencies (< 1500 Hz)"), SealedPath.LowPassCutoffHz < 1500.0f);
+    TestTrue(TEXT("Partial open-air detour delivers much higher gain than sealed barrier"),
+        PartialPath.TransmissionGain > (SealedPath.TransmissionGain * 2.5f));
+
+    if (AAcousticObstructionController* Controller = World->SpawnActor<AAcousticObstructionController>())
+    {
+        Controller->PartialObstacleActor = PartialBaffle;
+        Controller->FullObstacleActor = SealedBarrier;
+        Controller->SetObstructionMode(EAcousticObstructionMode::Unobstructed);
+        TestFalse(TEXT("Unobstructed mode disables partial barrier collision"), PartialBaffle->GetActorEnableCollision());
+        TestFalse(TEXT("Unobstructed mode disables sealed barrier collision"), SealedBarrier->GetActorEnableCollision());
+
+        Controller->CycleObstructionMode();
+        TestEqual(TEXT("Cycle 1 activates PartialObstacle mode"),
+            Controller->GetObstructionMode(), EAcousticObstructionMode::PartialObstacle);
+        TestTrue(TEXT("PartialObstacle mode enables partial barrier collision"), PartialBaffle->GetActorEnableCollision());
+        TestFalse(TEXT("PartialObstacle mode keeps sealed barrier disabled"), SealedBarrier->GetActorEnableCollision());
+
+        Controller->CycleObstructionMode();
+        TestEqual(TEXT("Cycle 2 activates FullObstacle mode"),
+            Controller->GetObstructionMode(), EAcousticObstructionMode::FullObstacle);
+        TestFalse(TEXT("FullObstacle mode disables partial barrier"), PartialBaffle->GetActorEnableCollision());
+        TestTrue(TEXT("FullObstacle mode enables sealed barrier collision"), SealedBarrier->GetActorEnableCollision());
+
+        Controller->CycleObstructionMode();
+        TestEqual(TEXT("Cycle 3 wraps back to Unobstructed mode"),
+            Controller->GetObstructionMode(), EAcousticObstructionMode::Unobstructed);
     }
 
     if (AOrbitAudioEmitter* Emitter = World->SpawnActor<AOrbitAudioEmitter>())
