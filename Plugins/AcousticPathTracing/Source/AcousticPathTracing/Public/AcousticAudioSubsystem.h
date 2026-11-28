@@ -73,21 +73,63 @@ public:
 
     /**
      * Evaluates direct line-of-sight occlusion, four-point edge diffraction, air/liquid medium transmission,
-     * and reverb send for a sound source relative to a listener in the specified world.
+     * threshold-based audibility cutoff, and reverb send for a sound source relative to a listener.
      *
-     * @param World            World used for physical line and volume traces.
-     * @param SourceLocation   World-space sound emission point.
-     * @param ListenerLocation World-space local listener point.
-     * @param Environment      Current environmental acoustics metrics.
-     * @param IgnoredActors    Actors (such as source owner and listener pawn) ignored by obstruction traces.
-     * @return Per-source transmission gain, cutoff frequency, and reverb send metrics.
+     * @param World              World used for physical line and volume traces.
+     * @param SourceLocation     World-space sound emission point.
+     * @param ListenerLocation   World-space local listener/ear reception point.
+     * @param Environment        Current environmental acoustics metrics.
+     * @param IgnoredActors      Actors (such as source owner and listener pawn) ignored by obstruction traces.
+     * @param SourceBaseVolume   Emitter-side linear amplitude before physical propagation attenuation.
+     * @param bListenerSubmerged Force submerged ear reception physics when listener pawn head is underwater.
+     * @return Per-source transmission gain, cutoff frequency, liquid path metrics, and reverb send metrics.
      */
     static FAcousticSourcePathResult EvaluateSourceAcousticPath(
         const UWorld& World,
         const FVector& SourceLocation,
         const FVector& ListenerLocation,
         const FAcousticEnvironmentState& Environment,
-        const TArray<const AActor*>& IgnoredActors);
+        const TArray<const AActor*>& IgnoredActors,
+        float SourceBaseVolume = 1.0f,
+        bool bListenerSubmerged = false);
+
+    /**
+     * Computes inverse-distance spherical spreading amplitude attenuation outside InnerRadiusCm.
+     * Matches UE5's Inverse attenuation model smoothly with zero distance-wall discontinuities.
+     *
+     * @param DistanceCm          World distance between source and listener (cm).
+     * @param InnerRadiusCm       Inner full-volume sphere radius (cm).
+     * @param ReferenceDistanceCm Reference distance outside InnerRadiusCm where spreading gain is 1.0 (cm).
+     * @return Linear amplitude spreading factor [0..1].
+     */
+    static float ComputeSphericalSpreadingGain(
+        float DistanceCm,
+        float InnerRadiusCm = 50.0f,
+        float ReferenceDistanceCm = 100.0f);
+
+    /**
+     * Queries whether a world-space point is submerged inside either a UE5 AWaterBody or an APhysicsVolume(bWaterVolume).
+     *
+     * @param World               World containing water bodies and physics volumes.
+     * @param Point               World-space query location (e.g. pawn head/ears or camera).
+     * @param OutWaterSurfaceZ    Resolved water surface Z coordinate at XY if submerged.
+     * @param OutImmersionDepthCm Depth below the water surface in centimeters (> 0 when submerged).
+     * @return True when Point lies inside and below a liquid volume or UE5 water body surface.
+     */
+    static bool EvaluateWaterSubmersionAtPoint(
+        const UWorld& World,
+        const FVector& Point,
+        float& OutWaterSurfaceZ,
+        float& OutImmersionDepthCm);
+
+    /**
+     * Resolves the world-space head/ear reception location for a listener pawn, preferring its skeletal "head" socket
+     * and falling back to an anatomical offset above capsule origin.
+     *
+     * @param ListenerPawn Possessed listener pawn.
+     * @return World-space ear/head location.
+     */
+    static FVector ResolvePawnHeadLocation(const AActor& ListenerPawn);
 
     /**
      * Computes physical acoustic reflection attenuation, low-pass cutoff, and arrival time delta
@@ -160,9 +202,17 @@ public:
     UFUNCTION(BlueprintPure, Category = "Acoustic Audio")
     FAcousticEnvironmentState GetCurrentEnvironmentState() const { return CurrentEnvironment; }
 
-    /** @return Configured global output volume multiplier applied to tracked spatial sounds and early reflections. */
+    /** @return Configured global listener/receiver output multiplier (default 1.0). */
     UFUNCTION(BlueprintPure, Category = "Acoustic Audio")
     static float GetGlobalVolumeMultiplier();
+
+    /** @return Configured default emitter-side source volume multiplier (default 4.0). */
+    UFUNCTION(BlueprintPure, Category = "Acoustic Audio")
+    static float GetEmitterVolumeMultiplier();
+
+    /** @return Configured minimum attenuated amplitude below which acoustic propagation stops. */
+    UFUNCTION(BlueprintPure, Category = "Acoustic Audio")
+    static float GetMinAudibleAmplitudeThreshold();
 
 private:
     struct FTrackedComponentVolume
@@ -190,12 +240,16 @@ private:
     };
 
     bool ResolveListenerPose(FVector& OutLocation, FVector& OutForward, AActor*& OutListenerPawn) const;
+    bool ResolveListenerReception(FVector& OutCameraLocation, FVector& OutForward, FVector& OutEffectiveEarLocation,
+        AActor*& OutListenerPawn, bool& OutHeadSubmerged) const;
     void EnsureAcousticAssetsLoaded();
-    void SampleListenerEnvironment(float DeltaTime, const FVector& ListenerLocation, const AActor* ListenerPawn);
+    void SampleListenerEnvironment(float DeltaTime, const FVector& ListenerLocation,
+        const FVector& EffectiveEarLocation, const AActor* ListenerPawn, bool bHeadSubmerged);
     void ApplyEnvironmentToAudioSystem(float DeltaTime);
     void DiscoverWorldAudioComponents();
-    void UpdateTrackedAudioComponent(FTrackedAudioEntry& Entry, const FVector& ListenerLocation,
-        const AActor* ListenerPawn, double WorldTime, float DeltaTime, bool bForceImmediate);
+    void UpdateTrackedAudioComponent(FTrackedAudioEntry& Entry, const FVector& CameraLocation,
+        const FVector& EffectiveEarLocation, const AActor* ListenerPawn, bool bHeadSubmerged,
+        double WorldTime, float DeltaTime, bool bForceImmediate);
     static bool ShouldManageAudioComponent(const UAudioComponent& AudioComponent, const UWorld& World, bool bRequirePlaying);
 
     UPROPERTY(Transient)
