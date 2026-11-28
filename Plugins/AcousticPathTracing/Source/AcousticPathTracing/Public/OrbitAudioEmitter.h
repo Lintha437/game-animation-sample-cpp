@@ -67,8 +67,8 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Audio|Orbit", meta = (ClampMin = "0.10", ClampMax = "3.0"))
     float BeatIntervalSeconds = 0.40f;
 
-    /** Volume multiplier applied before spatial attenuation and acoustic path tracing. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Audio|Orbit", meta = (ClampMin = "0.05", ClampMax = "4.0"))
+    /** Volume multiplier applied before spatial attenuation, global acoustic scaling, and path tracing. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Acoustic Audio|Orbit", meta = (ClampMin = "0.05", ClampMax = "16.0"))
     float BaseVolumeMultiplier = 1.25f;
 
     /** Optional ordered pool of transient SoundBase assets cycled on each beat. */

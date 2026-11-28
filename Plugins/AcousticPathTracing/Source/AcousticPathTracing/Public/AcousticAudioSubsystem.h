@@ -3,6 +3,7 @@
 #include "AcousticAudioTypes.h"
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "UObject/ObjectKey.h"
 #include "AcousticAudioSubsystem.generated.h"
 
 class AActor;
@@ -159,7 +160,17 @@ public:
     UFUNCTION(BlueprintPure, Category = "Acoustic Audio")
     FAcousticEnvironmentState GetCurrentEnvironmentState() const { return CurrentEnvironment; }
 
+    /** @return Configured global output volume multiplier applied to tracked spatial sounds and early reflections. */
+    UFUNCTION(BlueprintPure, Category = "Acoustic Audio")
+    static float GetGlobalVolumeMultiplier();
+
 private:
+    struct FTrackedComponentVolume
+    {
+        float BaseVolume = 1.0f;
+        float LastAppliedVolume = 1.0f;
+    };
+
     struct FTrackedAudioEntry
     {
         TWeakObjectPtr<UAudioComponent> Component;
@@ -209,6 +220,7 @@ private:
     FAcousticEnvironmentState TargetEnvironment;
     FAcousticEnvironmentState CurrentEnvironment;
     TArray<FTrackedAudioEntry> TrackedAudio;
+    TMap<FObjectKey, FTrackedComponentVolume> KnownComponentVolumes;
     double LastDiscoveryTime = -10.0;
     bool bAssetsInitialized = false;
     bool bReverbActivated = false;

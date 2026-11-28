@@ -61,6 +61,10 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Physics", meta = (ClampMin = "500.0", ClampMax = "25000.0"))
     float MaxAudibleSourceTraceCm = 4200.0f;
 
+    /** Global output volume multiplier applied across tracked spatial sounds and early reflections. */
+    UPROPERTY(Config, EditAnywhere, Category = "Output", meta = (ClampMin = "0.05", ClampMax = "16.0"))
+    float GlobalVolumeMultiplier = 4.0f;
+
     /** Socket name used for left-foot Foley attachments when the skeletal mesh defines it. */
     UPROPERTY(Config, EditAnywhere, Category = "Foley")
     FName LeftFootSocketName = TEXT("foot_l");

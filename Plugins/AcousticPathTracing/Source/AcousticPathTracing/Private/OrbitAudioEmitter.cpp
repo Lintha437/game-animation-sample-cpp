@@ -273,5 +273,9 @@ void AOrbitAudioEmitter::EmitNextBeat()
         }
         AcousticSubsystem->RegisterSpatialAudioComponent(OrbitAudioComponent, BaseVolumeMultiplier);
     }
+    else
+    {
+        OrbitAudioComponent->SetVolumeMultiplier(BaseVolumeMultiplier * UAcousticAudioSubsystem::GetGlobalVolumeMultiplier());
+    }
     OrbitAudioComponent->Play(0.0f);
 }
