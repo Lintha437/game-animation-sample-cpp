@@ -1,8 +1,10 @@
 #include "Characters/SampleMoverCharacter.h"
 
 #include "Characters/SampleMoverCharacterInternal.h"
+#include "Characters/SampleMoverModes.h"
 #include "Characters/SamplePawnPushComponent.h"
 #include "Characters/SamplePawnSetup.h"
+#include "Characters/SampleWaterPhysics.h"
 
 #include "AIController.h"
 #include "Animation/AnimInstance.h"
@@ -21,6 +23,7 @@
 #include "GameFramework/PlayerController.h"
 #include "GameplayTagContainer.h"
 #include "InputAction.h"
+#include "InputCoreTypes.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetMathLibrary.h"
 #include "Kismet/KismetSystemLibrary.h"
@@ -188,8 +191,17 @@ namespace
 uint8 ASampleMoverCharacter::ResolveMovementModeValue() const
 {
     const auto* Mover = FindComponentByClass<UCharacterMoverComponent>();
+    if (!Mover)
+    {
+        return 0;
+    }
+    const FName ModeName = Mover->GetMovementModeName();
+    if (ModeName == TEXT("Swimming"))
+    {
+        return static_cast<uint8>(EAuthoredMovementMode::Airborne);
+    }
     const auto* Map = FindMovementModeMap(*this);
-    return Mover && Map ? ReadMovementModeValue(*this, *Map, Mover->GetMovementModeName()) : 0;
+    return Map ? ReadMovementModeValue(*this, *Map, ModeName) : 0;
 }
 
 ASampleMoverCharacter::ASampleMoverCharacter()
@@ -222,6 +234,27 @@ void ASampleMoverCharacter::InitializeMoverRuntime()
         Mover->OnPostFinalize.AddUniqueDynamic(this, &ASampleMoverCharacter::NotifyMoverModeFinalized);
         Mover->OnPreSimulationTick.AddUniqueDynamic(this, &ASampleMoverCharacter::ApplyMoverCrouchInput);
         Mover->OnBasedMovementApplied.AddUniqueDynamic(this, &ASampleMoverCharacter::CaptureBasedMovement);
+        if (!Mover->MovementModes.Contains(TEXT("Swimming")))
+        {
+            Mover->AddMovementModeFromClass(TEXT("Swimming"), USampleMoverSwimmingMode::StaticClass());
+        }
+        for (const FName SourceModeName : { FName(TEXT("Walking")), FName(TEXT("Falling")) })
+        {
+            if (TObjectPtr<UBaseMovementMode>* FoundMode = Mover->MovementModes.Find(SourceModeName); FoundMode && *FoundMode)
+            {
+                const bool bHasEnterWater = (*FoundMode)->Transitions.ContainsByPredicate(
+                    [](const TObjectPtr<UBaseMovementModeTransition>& Transition)
+                    {
+                        return Transition && Transition->IsA<USampleMoverEnterWaterTransition>();
+                    });
+                if (!bHasEnterWater)
+                {
+                    USampleMoverEnterWaterTransition* EnterWater = NewObject<USampleMoverEnterWaterTransition>(*FoundMode);
+                    (*FoundMode)->Transitions.Insert(EnterWater, 0);
+                    EnterWater->OnRegistered();
+                }
+            }
+        }
     }
     if (auto* Mesh = GetRagdollMesh(*this))
     {
@@ -416,9 +449,10 @@ void ASampleMoverCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInp
     {
         Bind(MoverRagdollAction, &ASampleMoverCharacter::HandleMoverRagdollInput);
     }
-    if (bUseNativeMoverJumpInput)
+    if (const UInputAction* Jump = MoverJumpAction.LoadSynchronous())
     {
-        if (const UInputAction* Jump = MoverJumpAction.LoadSynchronous())
+        Input->BindActionValue(Jump);
+        if (bUseNativeMoverJumpInput)
         {
             Input->BindAction(Jump, ETriggerEvent::Started, this, &ASampleMoverCharacter::HandleMoverJumpStarted);
             Input->BindAction(Jump, ETriggerEvent::Triggered, this, &ASampleMoverCharacter::HandleMoverJumpTriggered);
@@ -944,6 +978,11 @@ FMoverInputCmdContext ASampleMoverCharacter::BuildMoverInputCommand(int32 SimTim
     Input->ControlRotation = ResolveAimingRotation();
     const auto* Jump = FindFProperty<FBoolProperty>(GetClass(), MoverJumpEdge);
     Input->bIsJumpJustPressed = Jump && Jump->GetPropertyValue_InContainer(this);
+    Input->bIsJumpPressed = SampleWaterPhysics::IsJumpInputHeld(*this, MoverJumpAction);
+
+    // Keep thread-safe per-world water cache fresh on GameThread before async Mover / PoseSearch worker tasks run.
+    FSampleWaterSubmersionState WarmWaterState;
+    SampleWaterPhysics::QueryActorWaterSubmersion(*this, WarmWaterState);
     if (UFunction* Rotation = FindFunction(TEXT("Get_RotationMode")))
     {
         FStructOnScope Args(Rotation);

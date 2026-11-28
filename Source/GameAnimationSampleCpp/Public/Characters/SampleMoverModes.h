@@ -259,3 +259,52 @@ public:
      */
     virtual void SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState) override;
 };
+
+/** Evaluates transition from land/airborne movement into submerged swimming when chest-deep in UE5 water. */
+UCLASS(Blueprintable)
+class GAMEANIMATIONSAMPLECPP_API USampleMoverEnterWaterTransition : public UBaseMovementModeTransition
+{
+    GENERATED_BODY()
+
+public:
+    /** Transitions to Swimming when submerged at least MinSubmersionDepthCm and either off the floor or holding jump. */
+    virtual FTransitionEvalResult Evaluate_Implementation(const FSimulationTickParams& Params) const override;
+
+    /** Minimum immersion depth beneath water surface at capsule center (cm) to engage swimming mode. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sample|Mover|Water")
+    float MinSubmersionDepthCm = 2.0f;
+};
+
+/** Evaluates exit from Swimming when settling onto the pool floor without jump held or when leaving water. */
+UCLASS(Blueprintable)
+class GAMEANIMATIONSAMPLECPP_API USampleMoverExitWaterTransition : public UBaseMovementModeTransition
+{
+    GENERATED_BODY()
+
+public:
+    /** Returns Walking upon floor contact without jump held, or Walking/Falling after exiting water bounds. */
+    virtual FTransitionEvalResult Evaluate_Implementation(const FSimulationTickParams& Params) const override;
+};
+
+/**
+ * Water swimming movement mode providing slow negative-buoyancy sinking, upward floating when Spacebar
+ * is held, smooth horizontal propulsion, and animated pose state distinction between floating and floor contact.
+ */
+UCLASS(Blueprintable)
+class GAMEANIMATIONSAMPLECPP_API USampleMoverSwimmingMode : public USimpleFlyingMode
+{
+    GENERATED_BODY()
+
+public:
+    /** Sets water swim speed defaults and registers USampleMoverExitWaterTransition. */
+    USampleMoverSwimmingMode();
+
+    /** Horizontal movement speed in water (cm/s). */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sample|Mover|Water")
+    float SwimPlanarSpeed = 280.0f;
+
+    /** Applies buoyant slow sinking or upward Spacebar float plus damped horizontal steering and facing. */
+    virtual void GenerateFlyingMove_Implementation(FMoverTickStartData& StartState, float DeltaSeconds,
+        const FVector& DesiredVelocity, const FQuat& DesiredFacing, const FQuat& CurrentFacing,
+        FVector& InOutAngularVelocityDegrees, FVector& InOutVelocity) override;
+};
