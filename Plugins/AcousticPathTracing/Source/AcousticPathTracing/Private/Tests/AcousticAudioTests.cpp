@@ -1,4 +1,5 @@
 #include "AcousticAudioLibrary.h"
+#include "AcousticAudioSettings.h"
 #include "AcousticAudioSubsystem.h"
 #include "OrbitAudioEmitter.h"
 
@@ -146,6 +147,9 @@ bool FAcousticPathTracingTest::RunTest(const FString& Parameters)
                 SharedAttenuation->Attenuation.bSpatialize != 0);
         }
 
+        TestEqual(TEXT("Default global volume multiplier is 4.0"),
+            UAcousticAudioSubsystem::GetGlobalVolumeMultiplier(), 4.0f);
+
         USoundWave* DummyWave = NewObject<USoundWave>();
         DummyWave->Duration = 0.5f;
         UAudioComponent* AudioComp = NewObject<UAudioComponent>(Wall);
@@ -155,12 +159,25 @@ bool FAcousticPathTracingTest::RunTest(const FString& Parameters)
         AcousticSubsystem->RegisterSpatialAudioComponent(AudioComp, 1.0f);
         TestNotNull(TEXT("Registered AudioComponent receives acoustic AttenuationSettings"),
             AudioComp->AttenuationSettings.Get());
+        TestTrue(TEXT("Registered AudioComponent applies 4x global volume multiplier"),
+            FMath::IsNearlyEqual(AudioComp->VolumeMultiplier, 4.0f, 1e-3f));
+
+        // Simulate re-discovery of an already-scaled component after a tick cleanup without BaseVolumeOverride.
+        AcousticSubsystem->Tick(0.05f);
+        AcousticSubsystem->RegisterSpatialAudioComponent(AudioComp);
+        TestTrue(TEXT("Re-registering scaled AudioComponent does not compound global volume multiplier"),
+            FMath::IsNearlyEqual(AudioComp->VolumeMultiplier, 4.0f, 1e-3f));
 
         if (World->GetAudioDeviceRaw() != nullptr)
         {
             UAudioComponent* Spawned = UAcousticAudioLibrary::PlaySpatialSoundAtLocation(
                 World, DummyWave, NearSourceLoc);
             TestNotNull(TEXT("Spatial helper spawns AudioComponent when audio device is active"), Spawned);
+            if (Spawned)
+            {
+                TestTrue(TEXT("Spawned spatial sound applies 4x global volume multiplier"),
+                    FMath::IsNearlyEqual(Spawned->VolumeMultiplier, 4.0f, 1e-3f));
+            }
         }
     }
 
