@@ -622,6 +622,7 @@ void UAcousticAudioSubsystem::Deinitialize()
     }
 
     TrackedAudio.Reset();
+    KnownComponentVolumes.Reset();
     ProbeSamples.Reset();
     Super::Deinitialize();
 }
@@ -975,6 +976,12 @@ USoundAttenuation* UAcousticAudioSubsystem::GetAcousticAttenuation() const
     return DefaultAttenuationAsset ? DefaultAttenuationAsset.Get() : FallbackAttenuation.Get();
 }
 
+float UAcousticAudioSubsystem::GetGlobalVolumeMultiplier()
+{
+    const UAcousticAudioSettings* Settings = GetDefault<UAcousticAudioSettings>();
+    return Settings ? FMath::Clamp(Settings->GlobalVolumeMultiplier, 0.05f, 16.0f) : 4.0f;
+}
+
 void UAcousticAudioSubsystem::RegisterSpatialAudioComponent(UAudioComponent* AudioComponent, float BaseVolumeOverride)
 {
     UWorld* World = GetWorld();
@@ -1001,9 +1008,23 @@ void UAcousticAudioSubsystem::RegisterSpatialAudioComponent(UAudioComponent* Aud
         }
     }
 
+    const FObjectKey CompKey(AudioComponent);
+    float ResolvedBaseVolume = AudioComponent->VolumeMultiplier;
+    if (BaseVolumeOverride >= 0.0f)
+    {
+        ResolvedBaseVolume = BaseVolumeOverride;
+    }
+    else if (const FTrackedComponentVolume* Previous = KnownComponentVolumes.Find(CompKey))
+    {
+        if (FMath::IsNearlyEqual(AudioComponent->VolumeMultiplier, Previous->LastAppliedVolume, 1e-3f))
+        {
+            ResolvedBaseVolume = Previous->BaseVolume;
+        }
+    }
+
     FTrackedAudioEntry Entry;
     Entry.Component = AudioComponent;
-    Entry.BaseVolume = BaseVolumeOverride >= 0.0f ? BaseVolumeOverride : AudioComponent->VolumeMultiplier;
+    Entry.BaseVolume = ResolvedBaseVolume;
 
     if (!AudioComponent->AttenuationSettings && !AudioComponent->bOverrideAttenuation)
     {
@@ -1016,6 +1037,12 @@ void UAcousticAudioSubsystem::RegisterSpatialAudioComponent(UAudioComponent* Aud
     if (ResolveListenerPose(ListenerLoc, ListenerFwd, ListenerPawn))
     {
         UpdateTrackedAudioComponent(Entry, ListenerLoc, ListenerPawn, World->GetTimeSeconds(), 1.0f, true);
+    }
+    else
+    {
+        const float InitialVolume = Entry.BaseVolume * GetGlobalVolumeMultiplier();
+        AudioComponent->SetVolumeMultiplier(InitialVolume);
+        KnownComponentVolumes.Add(CompKey, FTrackedComponentVolume{ Entry.BaseVolume, InitialVolume });
     }
 
     TrackedAudio.Add(Entry);
@@ -1288,6 +1315,14 @@ void UAcousticAudioSubsystem::DiscoverWorldAudioComponents()
         return;
     }
 
+    for (auto It = KnownComponentVolumes.CreateIterator(); It; ++It)
+    {
+        if (!It.Key().ResolveObjectPtr())
+        {
+            It.RemoveCurrent();
+        }
+    }
+
     for (TObjectIterator<UAudioComponent> It; It; ++It)
     {
         UAudioComponent* Comp = *It;
@@ -1363,6 +1398,7 @@ void UAcousticAudioSubsystem::UpdateTrackedAudioComponent(
     if (DistSq > FMath::Square(MaxTraceCm))
     {
         Comp->SetVolumeMultiplier(0.0f);
+        KnownComponentVolumes.Add(FObjectKey(Comp), FTrackedComponentVolume{ Entry.BaseVolume, 0.0f });
         Comp->bEnableLowPassFilter = true;
         Comp->LowPassFilterFrequency = 900.0f;
         Comp->SetLowPassFilterEnabled(true);
@@ -1388,7 +1424,9 @@ void UAcousticAudioSubsystem::UpdateTrackedAudioComponent(
     Entry.CurrentCutoffHz = FMath::Lerp(Entry.CurrentCutoffHz, Path.LowPassCutoffHz, InterpAlpha);
     Entry.CurrentReverbSend = FMath::Lerp(Entry.CurrentReverbSend, Path.ReverbSendLevel, InterpAlpha);
 
-    Comp->SetVolumeMultiplier(Entry.BaseVolume * Entry.CurrentGain);
+    const float OutputVolume = Entry.BaseVolume * Entry.CurrentGain * GetGlobalVolumeMultiplier();
+    Comp->SetVolumeMultiplier(OutputVolume);
+    KnownComponentVolumes.Add(FObjectKey(Comp), FTrackedComponentVolume{ Entry.BaseVolume, OutputVolume });
     Comp->bEnableLowPassFilter = true;
     Comp->LowPassFilterFrequency = Entry.CurrentCutoffHz;
     Comp->SetLowPassFilterEnabled(true);
@@ -1454,7 +1492,8 @@ void UAcousticAudioSubsystem::UpdateTrackedAudioComponent(
                                     {
                                         return;
                                     }
-                                    const float EchoGain = FMath::Clamp(ReflectionBaseGain * Tap.Gain, 0.04f, 0.55f);
+                                    const float EchoGain = FMath::Clamp(ReflectionBaseGain * Tap.Gain, 0.04f, 0.55f) *
+                                        UAcousticAudioSubsystem::GetGlobalVolumeMultiplier();
                                     if (UAudioComponent* EchoComp = UGameplayStatics::SpawnSoundAtLocation(
                                         TargetWorld,
                                         SoundObj,
