@@ -96,13 +96,16 @@ UAudioComponent* UAcousticAudioLibrary::PlaySpatialSoundAtLocation(
     USoundAttenuation* EffectiveAttenuation = AttenuationOverride
         ? AttenuationOverride
         : (AcousticSubsystem ? AcousticSubsystem->GetAcousticAttenuation() : nullptr);
+    const float InitialVolume = AcousticSubsystem
+        ? VolumeMultiplier * UAcousticAudioSubsystem::GetGlobalVolumeMultiplier()
+        : VolumeMultiplier;
 
     UAudioComponent* AudioComponent = UGameplayStatics::SpawnSoundAtLocation(
         World,
         Sound,
         Location,
         Rotation,
-        VolumeMultiplier,
+        InitialVolume,
         PitchMultiplier,
         0.0f,
         EffectiveAttenuation,
@@ -145,6 +148,9 @@ UAudioComponent* UAcousticAudioLibrary::PlaySpatialSoundAttached(
     USoundAttenuation* EffectiveAttenuation = AttenuationOverride
         ? AttenuationOverride
         : (AcousticSubsystem ? AcousticSubsystem->GetAcousticAttenuation() : nullptr);
+    const float InitialVolume = AcousticSubsystem
+        ? VolumeMultiplier * UAcousticAudioSubsystem::GetGlobalVolumeMultiplier()
+        : VolumeMultiplier;
 
     UAudioComponent* AudioComponent = UGameplayStatics::SpawnSoundAttached(
         Sound,
@@ -154,7 +160,7 @@ UAudioComponent* UAcousticAudioLibrary::PlaySpatialSoundAttached(
         FRotator::ZeroRotator,
         LocationType,
         true,
-        VolumeMultiplier,
+        InitialVolume,
         PitchMultiplier,
         0.0f,
         EffectiveAttenuation,
