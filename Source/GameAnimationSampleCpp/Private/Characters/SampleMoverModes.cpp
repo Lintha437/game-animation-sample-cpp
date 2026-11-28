@@ -1,7 +1,9 @@
 #include "Characters/SampleMoverModes.h"
 #include "Characters/SampleMoverCharacter.h"
 #include "Characters/SamplePawnPushComponent.h"
+#include "Characters/SampleWaterPhysics.h"
 
+#include "Components/CapsuleComponent.h"
 #include "Components/SceneComponent.h"
 #include "DefaultMovementSet/CharacterMoverComponent.h"
 #include "DefaultMovementSet/Settings/StanceSettings.h"
@@ -428,4 +430,152 @@ void USampleMoverRagdollMode::SimulationTick_Implementation(const FSimulationTic
     State = FMoverDefaultSyncState();
     State.SetTransforms_WorldSpace(UpdatedComponent->GetComponentLocation(), UpdatedComponent->GetComponentRotation(),
         Velocity, AngularVelocity);
+}
+
+namespace
+{
+    bool IsStandingOnWalkableFloorForWater(const AActor& OwnerActor, float MaxDistanceCm = 7.0f)
+    {
+        const UWorld* World = OwnerActor.GetWorld();
+        const UCapsuleComponent* Capsule = OwnerActor.FindComponentByClass<UCapsuleComponent>();
+        if (!World || !Capsule)
+        {
+            return false;
+        }
+
+        const FVector Start = Capsule->GetComponentLocation() + FVector(0.0, 0.0, 2.5);
+        const FVector End = Start - FVector(0.0, 0.0, MaxDistanceCm + 2.5f);
+        const FCollisionShape Shape = FCollisionShape::MakeCapsule(
+            FMath::Max(4.0f, Capsule->GetScaledCapsuleRadius() * 0.90f),
+            FMath::Max(10.0f, Capsule->GetScaledCapsuleHalfHeight()));
+        FCollisionQueryParams Params(SCENE_QUERY_STAT(SampleWaterFloorSweep), false, &OwnerActor);
+
+        FHitResult Hit;
+        if (!World->SweepSingleByChannel(Hit, Start, End, FQuat::Identity, ECC_Pawn, Shape, Params))
+        {
+            return false;
+        }
+        return Hit.bBlockingHit && Hit.ImpactNormal.Z >= 0.71f && Hit.Distance <= (MaxDistanceCm + 2.5f);
+    }
+
+    bool IsMoverJumpHeld(const FSimulationTickParams& Params)
+    {
+        const FCharacterDefaultInputs* Defaults =
+            Params.StartState.InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
+        return Defaults && Defaults->bIsJumpPressed;
+    }
+}
+
+FTransitionEvalResult USampleMoverEnterWaterTransition::Evaluate_Implementation(const FSimulationTickParams& Params) const
+{
+    const FName CurrentMode = Params.StartState.SyncState.MovementMode;
+    if (CurrentMode == TEXT("Swimming") || CurrentMode == TEXT("Ragdoll"))
+    {
+        return FTransitionEvalResult::NoTransition;
+    }
+
+    const UMoverComponent* Mover = Params.MovingComps.MoverComponent.Get();
+    const AActor* OwnerActor = Mover ? Mover->GetOwner() : nullptr;
+    if (!OwnerActor)
+    {
+        return FTransitionEvalResult::NoTransition;
+    }
+
+    FSampleWaterSubmersionState WaterState;
+    if (!SampleWaterPhysics::QueryActorWaterSubmersion(*OwnerActor, WaterState) ||
+        WaterState.ImmersionDepthCm < MinSubmersionDepthCm)
+    {
+        return FTransitionEvalResult::NoTransition;
+    }
+
+    const bool bJumpHeld = IsMoverJumpHeld(Params);
+    const bool bOnFloor = IsStandingOnWalkableFloorForWater(*OwnerActor, 7.0f);
+    if (!bOnFloor || bJumpHeld)
+    {
+        return FTransitionEvalResult(TEXT("Swimming"));
+    }
+
+    return FTransitionEvalResult::NoTransition;
+}
+
+FTransitionEvalResult USampleMoverExitWaterTransition::Evaluate_Implementation(const FSimulationTickParams& Params) const
+{
+    if (Params.StartState.SyncState.MovementMode != TEXT("Swimming"))
+    {
+        return FTransitionEvalResult::NoTransition;
+    }
+
+    const UMoverComponent* Mover = Params.MovingComps.MoverComponent.Get();
+    const AActor* OwnerActor = Mover ? Mover->GetOwner() : nullptr;
+    if (!OwnerActor)
+    {
+        return FTransitionEvalResult::NoTransition;
+    }
+
+    const bool bJumpHeld = IsMoverJumpHeld(Params);
+    const bool bOnFloor = IsStandingOnWalkableFloorForWater(*OwnerActor, 7.0f);
+
+    FSampleWaterSubmersionState WaterState;
+    const bool bInWater = SampleWaterPhysics::QueryActorWaterSubmersion(*OwnerActor, WaterState);
+
+    if (!bInWater)
+    {
+        return FTransitionEvalResult(bOnFloor ? TEXT("Walking") : TEXT("Falling"));
+    }
+
+    const FMoverDefaultSyncState* SyncState =
+        Params.StartState.SyncState.SyncStateCollection.FindDataByType<FMoverDefaultSyncState>();
+    const float VelZ = SyncState ? static_cast<float>(SyncState->GetVelocity_WorldSpace().Z) : 0.0f;
+
+    if (!bJumpHeld && bOnFloor && VelZ <= 15.0f)
+    {
+        return FTransitionEvalResult(TEXT("Walking"));
+    }
+
+    return FTransitionEvalResult::NoTransition;
+}
+
+USampleMoverSwimmingMode::USampleMoverSwimmingMode()
+{
+    MaxSpeedOverride = SwimPlanarSpeed;
+    Transitions.Add(CreateDefaultSubobject<USampleMoverExitWaterTransition>(TEXT("ExitWaterTransition")));
+}
+
+void USampleMoverSwimmingMode::GenerateFlyingMove_Implementation(FMoverTickStartData& StartState, float DeltaSeconds,
+    const FVector& DesiredVelocity, const FQuat& DesiredFacing, const FQuat& CurrentFacing,
+    FVector& InOutAngularVelocityDegrees, FVector& InOutVelocity)
+{
+    MaxSpeedOverride = SwimPlanarSpeed;
+
+    const FVector TargetPlanar(DesiredVelocity.X, DesiredVelocity.Y, 0.0);
+    const FVector CurrentPlanar(InOutVelocity.X, InOutVelocity.Y, 0.0);
+    const FVector SmoothedPlanar = UBlueprintSpringMathLibrary::DampVector(CurrentPlanar, TargetPlanar, DeltaSeconds, 0.16f);
+
+    const FCharacterDefaultInputs* Inputs = StartState.InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
+    const bool bJumpHeld = Inputs && Inputs->bIsJumpPressed;
+
+    float ImmersionDepthCm = 30.0f;
+    if (const UMoverComponent* Mover = GetMoverComponent())
+    {
+        if (const AActor* OwnerActor = Mover->GetOwner())
+        {
+            FSampleWaterSubmersionState WaterState;
+            if (SampleWaterPhysics::QueryActorWaterSubmersion(*OwnerActor, WaterState))
+            {
+                ImmersionDepthCm = WaterState.ImmersionDepthCm;
+            }
+            else
+            {
+                ImmersionDepthCm = 0.0f;
+            }
+        }
+    }
+
+    const float NewVelZ = SampleWaterPhysics::ComputeSubmergedVerticalVelocity(
+        static_cast<float>(InOutVelocity.Z), DeltaSeconds, ImmersionDepthCm, bJumpHeld);
+    InOutVelocity = FVector(SmoothedPlanar.X, SmoothedPlanar.Y, NewVelZ);
+
+    const FQuat Facing = UBlueprintSpringMathLibrary::DampQuat(CurrentFacing, DesiredFacing, DeltaSeconds);
+    InOutAngularVelocityDegrees = UMovementUtils::ComputeAngularVelocityDegrees(
+        CurrentFacing.Rotator(), Facing.Rotator(), DeltaSeconds);
 }

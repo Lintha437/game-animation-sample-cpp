@@ -2,6 +2,7 @@
 
 #include "Characters/SamplePawnPushComponent.h"
 #include "Characters/SamplePawnSetup.h"
+#include "Characters/SampleWaterPhysics.h"
 
 #include "Animation/AnimInstance.h"
 #include "Components/CapsuleComponent.h"
@@ -10,7 +11,10 @@
 #include "EnhancedInputComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PhysicsVolume.h"
+#include "GameFramework/PlayerController.h"
 #include "InputAction.h"
+#include "InputCoreTypes.h"
 #include "Kismet/KismetMathLibrary.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "KismetAnimationLibrary.h"
@@ -121,6 +125,11 @@ void ASampleCmcCharacter::InitializeCmcRuntime()
         GetCharacterMovement()->AddTickPrerequisiteComponent(PawnPushComponent);
     }
     GetCharacterMovement()->bRunPhysicsWithNoController = true;
+    GetCharacterMovement()->Buoyancy = 0.88f;
+    GetCharacterMovement()->MaxSwimSpeed = SampleWaterPhysics::SwimPlanarSpeedCmPerSec;
+    GetCharacterMovement()->BrakingDecelerationSwimming = 380.0f;
+    GetCharacterMovement()->MaxFlySpeed = SampleWaterPhysics::SwimPlanarSpeedCmPerSec;
+    GetCharacterMovement()->BrakingDecelerationFlying = 380.0f;
     USampleAnimationTickComponent* PreMovement = nullptr;
     if (const auto* Field = FindFProperty<FObjectPropertyBase>(GetClass(), TEXT("AC_PreCMCTick")))
     {
@@ -281,9 +290,10 @@ void ASampleCmcCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput
     {
         Input->BindActionValue(WorldMove);
     }
-    if (bUseNativeCmcJumpInput)
+    if (const UInputAction* Jump = CmcJumpAction.LoadSynchronous())
     {
-        if (const UInputAction* Jump = CmcJumpAction.LoadSynchronous())
+        Input->BindActionValue(Jump);
+        if (bUseNativeCmcJumpInput)
         {
             Input->BindAction(Jump, ETriggerEvent::Started, this, &ASampleCmcCharacter::HandleCmcJumpStarted);
             Input->BindAction(Jump, ETriggerEvent::Triggered, this, &ASampleCmcCharacter::HandleCmcJumpTriggered);
@@ -629,6 +639,50 @@ void ASampleCmcCharacter::UpdateMovementBeforeSimulation()
     if (bPassivePush)
     {
         AddMovementInput(PushDir, 1.0f, true);
+    }
+
+    FSampleWaterSubmersionState WaterState;
+    const bool bDeepInWater = SampleWaterPhysics::QueryActorWaterSubmersion(*this, WaterState) &&
+        WaterState.ImmersionDepthCm >= 2.0f;
+    const bool bJumpHeld = SampleWaterPhysics::IsJumpInputHeld(*this, CmcJumpAction);
+
+    FFindFloorResult FloorResult;
+    Movement->FindFloor(GetActorLocation(), FloorResult, true);
+    const bool bOnFloor = FloorResult.IsWalkableFloor() && FloorResult.GetDistanceToFloor() <= 8.0f;
+
+    const bool bHasPhysicsWaterVolume = Movement->GetPhysicsVolume() && Movement->GetPhysicsVolume()->bWaterVolume;
+    const EMovementMode WaterSuspendedMode = bHasPhysicsWaterVolume ? MOVE_Swimming : MOVE_Falling;
+
+    if (bDeepInWater)
+    {
+        if (!bOnFloor || bJumpHeld)
+        {
+            Movement->GravityScale = bHasPhysicsWaterVolume ? 1.0f : 0.0f;
+            Movement->AirControl = 0.85f;
+            if (Movement->MovementMode != WaterSuspendedMode)
+            {
+                Movement->SetMovementMode(WaterSuspendedMode);
+            }
+            const float DeltaSec = GetWorld() ? GetWorld()->GetDeltaSeconds() : (1.0f / 60.0f);
+            Movement->Velocity.Z = SampleWaterPhysics::ComputeSubmergedVerticalVelocity(
+                static_cast<float>(Movement->Velocity.Z), DeltaSec, WaterState.ImmersionDepthCm, bJumpHeld);
+        }
+        else
+        {
+            Movement->GravityScale = 1.0f;
+            if (Movement->MovementMode == MOVE_Swimming || Movement->MovementMode == MOVE_Falling)
+            {
+                Movement->SetMovementMode(MOVE_Walking);
+            }
+        }
+    }
+    else
+    {
+        Movement->GravityScale = 1.0f;
+        if (Movement->MovementMode == MOVE_Swimming)
+        {
+            Movement->SetMovementMode(bOnFloor ? MOVE_Walking : MOVE_Falling);
+        }
     }
 }
 
