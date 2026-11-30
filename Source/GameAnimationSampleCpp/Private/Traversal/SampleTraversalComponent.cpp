@@ -11,6 +11,7 @@
 #include "Math/RotationMatrix.h"
 #include "UObject/StructOnScope.h"
 #include "UObject/UnrealType.h"
+#include "Utilities/SamplePropertyAccess.h"
 
 namespace
 {
@@ -30,7 +31,7 @@ namespace
 
     UFunction* FindTraversalPlayback(USampleTraversalComponent& Component)
     {
-        const auto* IsMover = FindFProperty<FBoolProperty>(Component.GetClass(), MoverFlag);
+        const auto* IsMover = SamplePropertyAccess::FindCachedProperty<FBoolProperty>(Component.GetClass(), MoverFlag);
         if (!IsMover)
         {
             return nullptr;
@@ -42,7 +43,7 @@ namespace
 
     bool HasChosenMontage(const FStructProperty& Result, const void* Data)
     {
-        const auto* Montage = FindFProperty<FObjectPropertyBase>(Result.Struct,
+        const auto* Montage = SamplePropertyAccess::FindCachedProperty<FObjectPropertyBase>(Result.Struct,
             TEXT("ChosenMontage_71_7693BD7146A29E9A85C28DB52F45F7FD"));
         return Montage && IsValid(Cast<UAnimMontage>(Montage->GetObjectPropertyValue_InContainer(Data)));
     }
@@ -116,13 +117,13 @@ namespace
         static const FName ActionName(TEXT("ActionType_2_96B748004D5339073D1AB49946EAF925"));
         constexpr TCHAR AirborneAction[] = TEXT("NewEnumerator1");
 
-        const FStructProperty* Result = FindFProperty<FStructProperty>(Component.GetClass(), ResultName);
+        const FStructProperty* Result = SamplePropertyAccess::FindCachedProperty<FStructProperty>(Component.GetClass(), ResultName);
         if (!Result)
         {
             return false;
         }
         const void* Data = Result->ContainerPtrToValuePtr<void>(&Component);
-        const FProperty* Action = Result->Struct->FindPropertyByName(ActionName);
+        const FProperty* Action = SamplePropertyAccess::FindCachedProperty(Result->Struct, ActionName);
         if (const FEnumProperty* Enum = CastField<FEnumProperty>(Action))
         {
             const int64 Airborne = Enum->GetEnum()->GetValueByNameString(AirborneAction);
