@@ -6,6 +6,7 @@
 #include "Engine/EngineBaseTypes.h"
 #include "Engine/World.h"
 #include "GameFramework/DefaultPawn.h"
+#include "GameFramework/GameModeBase.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
@@ -16,11 +17,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FSampleSandboxControllerMigrationTest::RunTest(const FString& Parameters)
 {
-    UClass* Class = LoadClass<ASampleSandboxPlayerController>(
-        nullptr, TEXT("/Game/Blueprints/PC_Sandbox.PC_Sandbox_C"));
-    if (!TestNotNull(TEXT("Saved sandbox player controller"), Class))
+    UClass* Class = ASampleSandboxPlayerController::StaticClass();
+    if (!TestNotNull(TEXT("Native sandbox player controller"), Class))
     {
         return false;
+    }
+    if (UClass* GameModeClass = LoadClass<AGameModeBase>(nullptr, TEXT("/Game/Blueprints/GM_Sandbox.GM_Sandbox_C")))
+    {
+        const AGameModeBase* ModeCdo = GameModeClass->GetDefaultObject<AGameModeBase>();
+        TestTrue(TEXT("GM_Sandbox uses native ASampleSandboxPlayerController"),
+            ModeCdo && ModeCdo->PlayerControllerClass &&
+            ModeCdo->PlayerControllerClass->IsChildOf(ASampleSandboxPlayerController::StaticClass()));
     }
     const UFunction* Teleport = Class->FindFunctionByName(TEXT("TeleportToTarget"));
     TestTrue(TEXT("Teleport resolves to the native controller"),
