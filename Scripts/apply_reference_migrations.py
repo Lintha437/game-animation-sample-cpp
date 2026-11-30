@@ -97,6 +97,7 @@ MIGRATIONS = (
     "native_mover_modes",
     "native_actor_components",
     "native_audio_acoustics",
+    "native_bpi_structs",
 )
 
 
@@ -130,6 +131,7 @@ def apply_batch(start, checkpoint):
 
 
 def apply(project, engine_root):
+    from migrate_native_bpi_structs import remove_legacy_struct_packages
     from retire_reference_actor_components import retire_actor_component_packages
     from retire_reference_movement_modes import retire_movement_mode_packages
     from retire_reference_notify_packages import retire_notify_packages
@@ -172,7 +174,8 @@ def apply(project, engine_root):
     retired = retire_notify_packages(project)
     retired_modes = retire_movement_mode_packages(project)
     retired_components = retire_actor_component_packages(project)
-    print(f"Reference asset migrations complete. Retired notify packages: {retired}; mode packages: {retired_modes}; component packages: {retired_components}. Logs: {logs}")
+    retired_structs = remove_legacy_struct_packages(project)
+    print(f"Reference asset migrations complete. Retired notify packages: {retired}; mode packages: {retired_modes}; component packages: {retired_components}; struct packages: {retired_structs}. Logs: {logs}")
 
 
 def main():

@@ -1,17 +1,49 @@
 #pragma once
 
+#include "Camera/SampleCameraStateTypes.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "SampleCameraStateLibrary.generated.h"
 
 class APawn;
 
-/** Supplies pawn state to the imported camera interfaces and rig selectors. */
+/** Supplies pawn state to the camera interfaces and rig selectors. */
 UCLASS()
 class GAMEANIMATIONSAMPLECPP_API USampleCameraStateLibrary : public UBlueprintFunctionLibrary
 {
     GENERATED_BODY()
 
 public:
+    /**
+     * Samples a pawn's camera state into the native camera interface struct without dynamic struct reflection.
+     * @param Pawn Camera subject. A missing pawn or invalid Mover produces authored defaults.
+     * @return Populated camera properties snapshot.
+     */
+    UFUNCTION(BlueprintCallable, Category = "Sample|Camera")
+    static FSampleCharacterPropertiesForCamera BuildNativeCameraProperties(const APawn* Pawn);
+
+    /**
+     * Builds the Chooser input from cached native camera properties and the cached DDCvar.CameraStyle setting.
+     * @param CharacterProperties Cached native camera properties snapshot.
+     * @return Copy with CameraStyle clamped to valid ESampleCameraStyle bounds.
+     */
+    UFUNCTION(BlueprintCallable, Category = "Sample|Camera")
+    static FSampleCharacterPropertiesForCamera PrepareNativeCameraSelection(
+        const FSampleCharacterPropertiesForCamera& CharacterProperties);
+
+    /**
+     * Tests whether the crouch offset camera rig should activate for the current native camera state.
+     * @param CharacterProperties Cached native camera properties snapshot.
+     */
+    UFUNCTION(BlueprintCallable, Category = "Sample|Camera")
+    static bool ShouldActivateNativeCrouchRig(const FSampleCharacterPropertiesForCamera& CharacterProperties);
+
+    /**
+     * Native selection helper applying an explicit integer style without narrowing out-of-range values to zero.
+     * @param Source Cached camera properties snapshot.
+     * @param CameraStyle Raw integer style value read from DDCvar.CameraStyle.
+     */
+    static FSampleCharacterPropertiesForCamera BuildNativeCameraSelection(
+        const FSampleCharacterPropertiesForCamera& Source, int32 CameraStyle);
     /**
      * Samples a pawn's camera state into the existing camera interface struct.
      * @param Pawn Camera subject. A missing pawn or invalid Mover produces the authored defaults.

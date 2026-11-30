@@ -2,8 +2,8 @@
 
 #include "DefaultMovementSet/CharacterMoverComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "HAL/IConsoleManager.h"
 #include "Kismet/KismetNodeHelperLibrary.h"
-#include "Kismet/KismetSystemLibrary.h"
 #include "Characters/SampleCmcCharacter.h"
 #include "Characters/SampleMoverCharacter.h"
 #include "StructUtils/UserDefinedStruct.h"
@@ -13,6 +13,16 @@
 namespace
 {
     constexpr TCHAR CameraStyleCVar[] = TEXT("DDCvar.CameraStyle");
+
+    int32 ReadCameraStyleCVar()
+    {
+        static IConsoleVariable* CachedVar = nullptr;
+        if (!CachedVar)
+        {
+            CachedVar = IConsoleManager::Get().FindConsoleVariable(CameraStyleCVar);
+        }
+        return CachedVar ? CachedVar->GetInt() : 0;
+    }
 
     bool IsCameraPropertiesStruct(const UScriptStruct* Struct)
     {
@@ -66,6 +76,64 @@ namespace
             }
         }
     }
+}
+
+FSampleCharacterPropertiesForCamera USampleCameraStateLibrary::BuildNativeCameraProperties(const APawn* Pawn)
+{
+    FSampleCharacterPropertiesForCamera Result;
+    if (const auto* Cmc = Cast<ASampleCmcCharacter>(Pawn))
+    {
+        const auto* Movement = Cmc->GetCharacterMovement();
+        Result.CameraMode = static_cast<ESampleCameraMode>(Cmc->GetAuthoredCameraModeValue());
+        Result.Gait = static_cast<ESampleCameraGait>(Cmc->GetAuthoredGaitValue());
+        Result.Stance = (Movement && Movement->IsCrouching())
+            ? ESampleCameraStance::Crouch
+            : ESampleCameraStance::Stand;
+        Result.CameraStyle = static_cast<ESampleCameraStyle>(Cmc->GetAuthoredCameraStyleValue());
+    }
+    else if (const auto* Mover = Cast<ASampleMoverCharacter>(Pawn))
+    {
+        // Preserve Mover's authored Far (2) camera style when the component is valid or missing.
+        Result.CameraStyle = ESampleCameraStyle::Far;
+        const auto* Field = SamplePropertyAccess::FindCachedProperty<FObjectPropertyBase>(
+            Mover->GetClass(), TEXT("CharacterMover"));
+        const auto* Movement = Field
+            ? Cast<UCharacterMoverComponent>(Field->GetObjectPropertyValue_InContainer(Mover))
+            : nullptr;
+        if (!IsValid(Movement))
+        {
+            return Result;
+        }
+        Result.CameraMode = static_cast<ESampleCameraMode>(Mover->GetAuthoredCameraModeValue());
+        Result.Gait = static_cast<ESampleCameraGait>(Mover->GetAuthoredGaitValue());
+        Result.Stance = Movement->IsCrouching() ? ESampleCameraStance::Crouch : ESampleCameraStance::Stand;
+        Result.MovementMode = static_cast<ESampleCameraMovementMode>(Mover->ResolveMovementModeValue());
+    }
+    return Result;
+}
+
+FSampleCharacterPropertiesForCamera USampleCameraStateLibrary::BuildNativeCameraSelection(
+    const FSampleCharacterPropertiesForCamera& Source, int32 CameraStyle)
+{
+    FSampleCharacterPropertiesForCamera Selection = Source;
+    const UEnum* StyleEnum = StaticEnum<ESampleCameraStyle>();
+    const uint8 ValidStyle = StyleEnum
+        ? UKismetNodeHelperLibrary::GetValidValue(StyleEnum, static_cast<uint8>(CameraStyle))
+        : static_cast<uint8>(ESampleCameraStyle::Close);
+    Selection.CameraStyle = static_cast<ESampleCameraStyle>(ValidStyle);
+    return Selection;
+}
+
+FSampleCharacterPropertiesForCamera USampleCameraStateLibrary::PrepareNativeCameraSelection(
+    const FSampleCharacterPropertiesForCamera& CharacterProperties)
+{
+    return BuildNativeCameraSelection(CharacterProperties, ReadCameraStyleCVar());
+}
+
+bool USampleCameraStateLibrary::ShouldActivateNativeCrouchRig(
+    const FSampleCharacterPropertiesForCamera& CharacterProperties)
+{
+    return IsCrouchRigEligible(ReadCameraStyleCVar(), static_cast<uint8>(CharacterProperties.Stance));
 }
 
 void USampleCameraStateLibrary::BuildImportedCameraProperties(const APawn*, int32&)
@@ -140,8 +208,7 @@ DEFINE_FUNCTION(USampleCameraStateLibrary::execPrepareImportedCameraSelection)
     P_NATIVE_BEGIN;
     if (Input && Output && Input->Struct == Output->Struct && IsCameraPropertiesStruct(Input->Struct))
     {
-        BuildCameraSelection(*Input->Struct, InputData, OutputData,
-            UKismetSystemLibrary::GetConsoleVariableIntValue(CameraStyleCVar));
+        BuildCameraSelection(*Input->Struct, InputData, OutputData, ReadCameraStyleCVar());
     }
     P_NATIVE_END;
 }
@@ -165,11 +232,11 @@ DEFINE_FUNCTION(USampleCameraStateLibrary::execShouldActivateImportedCrouchRig)
     bool bEligible = false;
     if (Input && Data && IsCameraPropertiesStruct(Input->Struct))
     {
-        const auto* Stance = FindFProperty<FByteProperty>(Input->Struct,
+        const auto* Stance = SamplePropertyAccess::FindCachedProperty<FByteProperty>(Input->Struct,
             TEXT("Stance_10_65A83BF64BE8EDFA2FA9FC817B1ECD53"));
         if (Stance)
         {
-            bEligible = IsCrouchRigEligible(UKismetSystemLibrary::GetConsoleVariableIntValue(CameraStyleCVar),
+            bEligible = IsCrouchRigEligible(ReadCameraStyleCVar(),
                 Stance->GetPropertyValue_InContainer(Data));
         }
     }
