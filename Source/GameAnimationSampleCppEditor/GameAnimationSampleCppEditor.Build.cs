@@ -6,7 +6,7 @@ public class GameAnimationSampleCppEditor : ModuleRules
     {
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         PrivateDependencyModuleNames.AddRange(new[] {
-            "Core", "CoreUObject", "Engine", "BlueprintGraph", "EnhancedInput", "GameAnimationSampleCpp", "InputBlueprintNodes", "InputCore", "Mover", "UnrealEd",
+            "Core", "CoreUObject", "Engine", "BlueprintGraph", "Chooser", "EnhancedInput", "GameAnimationSampleCpp", "InputBlueprintNodes", "InputCore", "Mover", "UnrealEd",
         });
     }
 }
