@@ -27,7 +27,7 @@ bool FAcousticPathTracingTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Distance volume attenuation is enabled"), Settings.bAttenuate != 0);
     TestTrue(TEXT("3D spatialization is enabled"), Settings.bSpatialize != 0);
     TestTrue(TEXT("Air absorption low-pass filtering is enabled"), Settings.bAttenuateWithLPF != 0);
-    TestTrue(TEXT("Real-time occlusion tracing is enabled"), Settings.bEnableOcclusion != 0);
+    TestFalse(TEXT("UE5 coarse single-ray occlusion disabled in favor of physical path solver"), Settings.bEnableOcclusion != 0);
     TestTrue(TEXT("Reverb distance send is enabled"), Settings.bEnableReverbSend != 0);
     TestTrue(TEXT("Inner full-volume sphere radius is tight (< 75 cm)"), Settings.AttenuationShapeExtents.X < 75.0);
     TestTrue(TEXT("Falloff distance covers realistic spatial range (>= 1500 cm)"), Settings.FalloffDistance >= 1500.0f);
@@ -72,28 +72,40 @@ bool FAcousticPathTracingTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Liquid surface reflection retains higher brightness and reflectivity than concrete solid"),
         LiquidCutoffHz > SolidCutoffHz + 1000.0f && LiquidGain >= SolidGain);
     TestTrue(TEXT("Submerged liquid acoustic propagation travels faster with heavy HF damping"),
-        SubmergedDelaySec < LiquidDelaySec * 0.5f && SubmergedCutoffHz < 800.0f);
+        SubmergedDelaySec < LiquidDelaySec * 0.5f && SubmergedCutoffHz < 400.0f);
 
     float ThinWoodGain = 0.0f, ThinWoodCutoff = 0.0f;
+    float MediumConcreteGain = 0.0f, MediumConcreteCutoff = 0.0f;
     float ThickConcreteGain = 0.0f, ThickConcreteCutoff = 0.0f;
     float AirWaterCrossGain = 0.0f, AirWaterCrossCutoff = 0.0f;
     float SameWaterGain = 0.0f, SameWaterCutoff = 0.0f;
+    float SubmergedSameWaterGain = 0.0f, SubmergedSameWaterCutoff = 0.0f;
 
     UAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
         400.0f, 4.0f, 0.65f, 1, 0.0f, 0, ThinWoodGain, ThinWoodCutoff);
     UAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
-        400.0f, 90.0f, 2.4f, 1, 0.0f, 0, ThickConcreteGain, ThickConcreteCutoff);
+        400.0f, 25.0f, 2.4f, 1, 0.0f, 0, MediumConcreteGain, MediumConcreteCutoff);
+    UAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
+        400.0f, 60.0f, 2.4f, 1, 0.0f, 0, ThickConcreteGain, ThickConcreteCutoff);
     UAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
         400.0f, 0.0f, 1.0f, 0, 200.0f, 2, AirWaterCrossGain, AirWaterCrossCutoff);
     UAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
         400.0f, 0.0f, 1.0f, 0, 400.0f, 0, SameWaterGain, SameWaterCutoff);
+    UAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
+        150.0f, 0.0f, 1.0f, 0, 150.0f, 0, SubmergedSameWaterGain, SubmergedSameWaterCutoff, 40.0f);
 
-    TestTrue(TEXT("Thick dense concrete attenuates more amplitude and highs than thin wood"),
-        ThickConcreteGain < ThinWoodGain && ThickConcreteCutoff < ThinWoodCutoff);
+    TestTrue(TEXT("Wall transmission decreases monotonically with concrete wall thickness while remaining audible (> 0.10 at 60 cm)"),
+        MediumConcreteGain < ThinWoodGain &&
+        ThickConcreteGain < MediumConcreteGain &&
+        ThickConcreteGain >= 0.10f &&
+        ThickConcreteCutoff < MediumConcreteCutoff &&
+        MediumConcreteCutoff < ThinWoodCutoff);
     TestTrue(TEXT("Air-liquid boundary crossings impose strong impedance reflection loss vs same-medium water"),
-        AirWaterCrossGain < SameWaterGain * 0.25f);
-    TestTrue(TEXT("Liquid propagation heavily filters high frequencies"),
-        SameWaterCutoff < 1000.0f);
+        AirWaterCrossGain < SameWaterGain * 0.10f);
+    TestTrue(TEXT("Liquid propagation heavily filters high frequencies (< 800 Hz)"),
+        SameWaterCutoff < 800.0f);
+    TestTrue(TEXT("Submerged listener ear physics strongly muffle even short in-water paths like underwater footsteps"),
+        SubmergedSameWaterGain < 0.45f && SubmergedSameWaterCutoff <= 240.0f);
 
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
     if (!TestNotNull(TEXT("Transient game world"), World))
@@ -143,9 +155,9 @@ bool FAcousticPathTracingTest::RunTest(const FString& Parameters)
         TestNotNull(TEXT("Subsystem provides acoustic AttenuationSettings"), SharedAttenuation);
         if (SharedAttenuation)
         {
-            TestTrue(TEXT("Shared attenuation enables distance rolloff and occlusion"),
+            TestTrue(TEXT("Shared attenuation enables distance rolloff, spatialization, and relies on subsystem path solver"),
                 SharedAttenuation->Attenuation.bAttenuate != 0 &&
-                SharedAttenuation->Attenuation.bEnableOcclusion != 0 &&
+                SharedAttenuation->Attenuation.bEnableOcclusion == 0 &&
                 SharedAttenuation->Attenuation.bSpatialize != 0);
         }
 
@@ -153,6 +165,8 @@ bool FAcousticPathTracingTest::RunTest(const FString& Parameters)
             UAcousticAudioSubsystem::GetGlobalVolumeMultiplier(), 1.0f);
         TestEqual(TEXT("Default emitter-side volume multiplier is 4.0"),
             UAcousticAudioSubsystem::GetEmitterVolumeMultiplier(), 4.0f);
+        TestEqual(TEXT("Default underwater playback intensity multiplier is 4.0"),
+            UAcousticAudioSubsystem::GetUnderwaterVolumeMultiplier(), 4.0f);
 
         const float SpreadInner = UAcousticAudioSubsystem::ComputeSphericalSpreadingGain(50.0f);
         const float Spread5m = UAcousticAudioSubsystem::ComputeSphericalSpreadingGain(500.0f);
@@ -165,19 +179,26 @@ bool FAcousticPathTracingTest::RunTest(const FString& Parameters)
         const FAcousticSourcePathResult Mid4xResult = UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
             *World, FVector(-6000.0, 0.0, 100.0), ListenerLoc, OpenState, Ignored, 4.0f, false);
         TestFalse(TEXT("4x emitter remains above audibility cutoff at 60m in clear air"), Mid4xResult.bBelowAudibleThreshold);
-        TestTrue(TEXT("4x emitter maintains positive transmission past 42m in clear air"), Mid4xResult.TransmissionGain > 0.0f);
+        TestEqual(TEXT("Clear air path keeps 1.0 underwater intensity scale"), Mid4xResult.UnderwaterGainMultiplier, 1.0f);
+        TestTrue(TEXT("4x emitter retains realistic ISO air clarity at 60m (>= 4500 Hz, Gain > 0.90)"),
+            Mid4xResult.TransmissionGain > 0.90f && Mid4xResult.LowPassCutoffHz >= 4500.0f);
 
-        const FAcousticSourcePathResult ExtremeDistResult = UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
-            *World, FVector(-45000.0, 0.0, 100.0), ListenerLoc, OpenState, Ignored, 1.0f, false);
-        TestTrue(TEXT("Source propagation terminates once attenuated amplitude drops below threshold"),
-            ExtremeDistResult.bBelowAudibleThreshold && ExtremeDistResult.TransmissionGain == 0.0f);
+        const FAcousticSourcePathResult InterStationResult = UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
+            *World, FVector(-16000.0, 0.0, 100.0), ListenerLoc, OpenState, Ignored, 4.0f, false);
+        TestTrue(TEXT("Adjacent station spacing >= 160m drops 4x emitter below audibility threshold to avoid cross-talk"),
+            InterStationResult.bBelowAudibleThreshold && InterStationResult.TransmissionGain == 0.0f);
 
         const FAcousticSourcePathResult SubmergedHeadResult = UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
             *World, NearSourceLoc, ListenerLoc, OpenState, Ignored, 4.0f, true);
-        TestTrue(TEXT("Submerged listener head enforces air->water boundary and underwater muffling (< 700 Hz)"),
+        const float ExpectedUnboostedAmplitude =
+            4.0f * UAcousticAudioSubsystem::ComputeSphericalSpreadingGain(300.0f) * SubmergedHeadResult.TransmissionGain;
+        TestTrue(TEXT("Submerged listener head enforces air->water boundary and deep underwater muffling (<= 340 Hz) with 4x intensity scaling"),
             SubmergedHeadResult.AirLiquidInterfaceCount >= 1 &&
             SubmergedHeadResult.LiquidPathCm > 0.0f &&
-            SubmergedHeadResult.LowPassCutoffHz <= 680.0f);
+            SubmergedHeadResult.LowPassCutoffHz <= 340.0f &&
+            SubmergedHeadResult.TransmissionGain < 0.25f &&
+            FMath::IsNearlyEqual(SubmergedHeadResult.UnderwaterGainMultiplier, 4.0f, 1e-3f) &&
+            FMath::IsNearlyEqual(SubmergedHeadResult.EffectivePropagatedAmplitude, ExpectedUnboostedAmplitude * 4.0f, 1e-3f));
 
         USoundWave* DummyWave = NewObject<USoundWave>();
         DummyWave->Duration = 0.5f;
@@ -235,9 +256,9 @@ bool FAcousticPathTracingTest::RunTest(const FString& Parameters)
         *World, FVector(600.0, 0.0, 100.0), ListenerLoc, OpenState, Ignored, 4.0f, false);
     TestEqual(TEXT("Partial baffle blocks direct LOS ray"), PartialPath.DirectVisibility, 0.0f);
     TestTrue(TEXT("Partial baffle preserves open air propagation path"), PartialPath.bHasOpenAirPath);
-    TestTrue(TEXT("Open-air detour keeps higher transmission gain (>= 0.44)"), PartialPath.TransmissionGain >= 0.44f);
-    TestTrue(TEXT("Open-air detour preserves brighter high-frequency cutoff (>= 2800 Hz)"),
-        PartialPath.LowPassCutoffHz >= 2800.0f);
+    TestTrue(TEXT("Maekawa open-air detour keeps strong transmission gain (>= 0.52)"), PartialPath.TransmissionGain >= 0.52f);
+    TestTrue(TEXT("Maekawa open-air detour preserves bright high-frequency cutoff (>= 3200 Hz)"),
+        PartialPath.LowPassCutoffHz >= 3200.0f);
 
     AActor* SealedBarrier = World->SpawnActor<AActor>();
     UBoxComponent* SealedBox = NewObject<UBoxComponent>(SealedBarrier);
@@ -251,10 +272,11 @@ bool FAcousticPathTracingTest::RunTest(const FString& Parameters)
     const FAcousticSourcePathResult SealedPath = UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
         *World, FVector(600.0, 0.0, 100.0), ListenerLoc, LargeHallState, Ignored, 4.0f, false);
     TestFalse(TEXT("Completely sealed wall eliminates all open air paths"), SealedPath.bHasOpenAirPath);
-    TestTrue(TEXT("Sealed wall causes heavy solid transmission attenuation (< 0.25)"), SealedPath.TransmissionGain < 0.25f);
-    TestTrue(TEXT("Sealed wall strongly muffles high frequencies (< 1500 Hz)"), SealedPath.LowPassCutoffHz < 1500.0f);
+    TestTrue(TEXT("Sealed 60 cm wall remains quietly audible near wall while attenuating substantially (0.10..0.24)"),
+        SealedPath.TransmissionGain >= 0.10f && SealedPath.TransmissionGain <= 0.24f);
+    TestTrue(TEXT("Sealed wall strongly muffles high frequencies (< 1200 Hz)"), SealedPath.LowPassCutoffHz < 1200.0f);
     TestTrue(TEXT("Partial open-air detour delivers much higher gain than sealed barrier"),
-        PartialPath.TransmissionGain > (SealedPath.TransmissionGain * 2.5f));
+        PartialPath.TransmissionGain > (SealedPath.TransmissionGain * 3.0f));
 
     if (AAcousticObstructionController* Controller = World->SpawnActor<AAcousticObstructionController>())
     {

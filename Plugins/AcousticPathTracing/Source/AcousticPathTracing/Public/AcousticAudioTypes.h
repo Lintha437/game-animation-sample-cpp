@@ -88,6 +88,10 @@ struct ACOUSTICPATHTRACING_API FAcousticSourcePathResult
     UPROPERTY(BlueprintReadOnly, Category = "Acoustic Audio")
     float TransmissionGain = 1.0f;
 
+    /** Gameplay playback intensity scale applied for underwater paths without altering physical TransmissionGain. */
+    UPROPERTY(BlueprintReadOnly, Category = "Acoustic Audio")
+    float UnderwaterGainMultiplier = 1.0f;
+
     /** Effective low-pass filter cutoff frequency incorporating air absorption and wall occlusion (Hz). */
     UPROPERTY(BlueprintReadOnly, Category = "Acoustic Audio")
     float LowPassCutoffHz = 20000.0f;

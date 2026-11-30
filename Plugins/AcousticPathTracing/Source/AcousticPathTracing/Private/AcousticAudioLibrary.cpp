@@ -2,6 +2,7 @@
 
 #include "AcousticAudioSettings.h"
 #include "AcousticAudioSubsystem.h"
+#include "AudioDevice.h"
 #include "Components/AudioComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -10,6 +11,7 @@
 #include "GameFramework/Actor.h"
 #include "Kismet/GameplayStatics.h"
 #include "Sound/SoundAttenuation.h"
+#include "Sound/SoundBase.h"
 #include "Sound/SoundSubmix.h"
 #include "UObject/StructOnScope.h"
 
@@ -87,7 +89,8 @@ UAudioComponent* UAcousticAudioLibrary::PlaySpatialSoundAtLocation(
     UWorld* World = GEngine
         ? GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::ReturnNull)
         : nullptr;
-    if (!World || !Sound || World->GetNetMode() == NM_DedicatedServer || IsRunningDedicatedServer())
+    if (!World || !Sound || !World->bAllowAudioPlayback ||
+        World->GetNetMode() == NM_DedicatedServer || IsRunningDedicatedServer())
     {
         return nullptr;
     }
@@ -99,25 +102,27 @@ UAudioComponent* UAcousticAudioLibrary::PlaySpatialSoundAtLocation(
     const float EmitterGain = VolumeMultiplier * UAcousticAudioSubsystem::GetEmitterVolumeMultiplier();
     const float InitialVolume = EmitterGain * UAcousticAudioSubsystem::GetGlobalVolumeMultiplier();
 
-    UAudioComponent* AudioComponent = UGameplayStatics::SpawnSoundAtLocation(
-        World,
-        Sound,
-        Location,
-        Rotation,
-        InitialVolume,
-        PitchMultiplier,
-        0.0f,
-        EffectiveAttenuation,
-        nullptr,
-        true);
+    // Pre-configure acoustic medium attenuation & low-pass cutoff before starting playback
+    // so short underwater or occluded transients (e.g. footsteps) never leak an unfiltered frame-0 attack.
+    FAudioDevice::FCreateComponentParams Params(World);
+    Params.SetLocation(Location);
+    Params.AttenuationSettings = EffectiveAttenuation;
 
+    UAudioComponent* AudioComponent = FAudioDevice::CreateComponent(Sound, Params);
     if (AudioComponent)
     {
+        AudioComponent->SetWorldLocationAndRotation(Location, Rotation);
+        AudioComponent->SetVolumeMultiplier(InitialVolume);
+        AudioComponent->SetPitchMultiplier(PitchMultiplier);
         AudioComponent->bAllowSpatialization = true;
+        AudioComponent->bIsUISound = !World->IsGameWorld();
+        AudioComponent->bAutoDestroy = true;
+        AudioComponent->SubtitlePriority = Sound->GetSubtitlePriority();
         if (AcousticSubsystem)
         {
             AcousticSubsystem->RegisterSpatialAudioComponent(AudioComponent, EmitterGain);
         }
+        AudioComponent->Play(0.0f);
     }
     return AudioComponent;
 }
@@ -138,9 +143,22 @@ UAudioComponent* UAcousticAudioLibrary::PlaySpatialSoundAttached(
     }
 
     UWorld* World = AttachToComponent->GetWorld();
-    if (!World || World->GetNetMode() == NM_DedicatedServer || IsRunningDedicatedServer())
+    if (!World || !World->bAllowAudioPlayback ||
+        World->GetNetMode() == NM_DedicatedServer || IsRunningDedicatedServer())
     {
         return nullptr;
+    }
+
+    FVector TestLocation = Location;
+    if (LocationType == EAttachLocation::KeepRelativeOffset)
+    {
+        TestLocation = (AttachPointName != NAME_None)
+            ? AttachToComponent->GetSocketTransform(AttachPointName).TransformPosition(Location)
+            : AttachToComponent->GetComponentTransform().TransformPosition(Location);
+    }
+    else if (LocationType == EAttachLocation::SnapToTarget || LocationType == EAttachLocation::SnapToTargetIncludingScale)
+    {
+        TestLocation = AttachToComponent->GetSocketLocation(AttachPointName);
     }
 
     UAcousticAudioSubsystem* AcousticSubsystem = World->GetSubsystem<UAcousticAudioSubsystem>();
@@ -150,28 +168,44 @@ UAudioComponent* UAcousticAudioLibrary::PlaySpatialSoundAttached(
     const float EmitterGain = VolumeMultiplier * UAcousticAudioSubsystem::GetEmitterVolumeMultiplier();
     const float InitialVolume = EmitterGain * UAcousticAudioSubsystem::GetGlobalVolumeMultiplier();
 
-    UAudioComponent* AudioComponent = UGameplayStatics::SpawnSoundAttached(
-        Sound,
-        AttachToComponent,
-        AttachPointName,
-        Location,
-        FRotator::ZeroRotator,
-        LocationType,
-        true,
-        InitialVolume,
-        PitchMultiplier,
-        0.0f,
-        EffectiveAttenuation,
-        nullptr,
-        true);
+    FAudioDevice::FCreateComponentParams Params(World, AttachToComponent->GetOwner());
+    Params.SetLocation(TestLocation);
+    Params.bStopWhenOwnerDestroyed = true;
+    Params.AttenuationSettings = EffectiveAttenuation;
 
+    UAudioComponent* AudioComponent = FAudioDevice::CreateComponent(Sound, Params);
     if (AudioComponent)
     {
+        if (LocationType == EAttachLocation::SnapToTarget || LocationType == EAttachLocation::SnapToTargetIncludingScale)
+        {
+            AudioComponent->AttachToComponent(
+                AttachToComponent, FAttachmentTransformRules::SnapToTargetNotIncludingScale, AttachPointName);
+        }
+        else
+        {
+            AudioComponent->AttachToComponent(
+                AttachToComponent, FAttachmentTransformRules::KeepRelativeTransform, AttachPointName);
+            if (LocationType == EAttachLocation::KeepWorldPosition)
+            {
+                AudioComponent->SetWorldLocationAndRotation(Location, FRotator::ZeroRotator);
+            }
+            else
+            {
+                AudioComponent->SetRelativeLocationAndRotation(Location, FRotator::ZeroRotator);
+            }
+        }
+
+        AudioComponent->SetVolumeMultiplier(InitialVolume);
+        AudioComponent->SetPitchMultiplier(PitchMultiplier);
         AudioComponent->bAllowSpatialization = true;
+        AudioComponent->bIsUISound = !World->IsGameWorld();
+        AudioComponent->bAutoDestroy = true;
+        AudioComponent->SubtitlePriority = Sound->GetSubtitlePriority();
         if (AcousticSubsystem)
         {
             AcousticSubsystem->RegisterSpatialAudioComponent(AudioComponent, EmitterGain);
         }
+        AudioComponent->Play(0.0f);
     }
     return AudioComponent;
 }

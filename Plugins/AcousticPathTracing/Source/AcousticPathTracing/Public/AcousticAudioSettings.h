@@ -63,7 +63,7 @@ public:
 
     /** Minimum attenuated linear amplitude below which a spatial sound stops propagating (smoothly tapered). */
     UPROPERTY(Config, EditAnywhere, Category = "Physics", meta = (ClampMin = "0.00005", ClampMax = "0.1"))
-    float MinAudibleAmplitudeThreshold = 0.003f;
+    float MinAudibleAmplitudeThreshold = 0.025f;
 
     /** Default source emission volume multiplier applied at emitters (4.0 = 4x emitter-side gain). */
     UPROPERTY(Config, EditAnywhere, Category = "Emitter", meta = (ClampMin = "0.05", ClampMax = "16.0"))
@@ -72,6 +72,10 @@ public:
     /** Listener/receiver-side global output volume scale (kept at 1.0 so amplification happens at emitters). */
     UPROPERTY(Config, EditAnywhere, Category = "Output", meta = (ClampMin = "0.05", ClampMax = "16.0"))
     float GlobalVolumeMultiplier = 1.0f;
+
+    /** Playback intensity multiplier applied to underwater sound propagation while preserving LPF and reverb behavior. */
+    UPROPERTY(Config, EditAnywhere, Category = "Output", meta = (ClampMin = "0.25", ClampMax = "16.0"))
+    float UnderwaterVolumeMultiplier = 4.0f;
 
     /** Socket name used for left-foot Foley attachments when the skeletal mesh defines it. */
     UPROPERTY(Config, EditAnywhere, Category = "Foley")

@@ -21,6 +21,7 @@
 #include "Sound/SoundSubmix.h"
 #include "SubmixEffects/AudioMixerSubmixEffectReverb.h"
 #include "TimerManager.h"
+#include "Misc/ScopeRWLock.h"
 #include "UObject/UObjectIterator.h"
 #include "WaterBodyActor.h"
 #include "WaterBodyComponent.h"
@@ -38,7 +39,7 @@ namespace
     constexpr int32 TotalProbeDirections = 26;
     constexpr int32 RaysPerTick = 9;
     constexpr float DefaultMaxAudibleSourceTraceCm = 20000.0f;
-    constexpr float DefaultMinAudibleAmplitudeThreshold = 0.003f;
+    constexpr float DefaultMinAudibleAmplitudeThreshold = 0.025f;
     constexpr double SourceDiscoverIntervalSec = 0.10;
     constexpr double SourceRetraceIntervalSec = 0.08;
     constexpr double ReflectionDispatchCooldownSec = 0.095;
@@ -131,30 +132,19 @@ namespace
             MatName.Contains(TEXT("Liquid"), ESearchCase::IgnoreCase);
     }
 
-    bool IsPointInsideWaterSpline2D(const UWaterSplineComponent& Spline, const FVector2D& PointXY)
+    bool IsPointInsidePolygonXY(const TArray<FVector2D>& Polygon, const FVector2D& PointXY)
     {
-        TArray<FVector> PolyLineVertices;
-        Spline.ConvertSplineToPolyLine(ESplineCoordinateSpace::World, 2500.0f, PolyLineVertices);
-        if (PolyLineVertices.Num() < 3)
-        {
-            return false;
-        }
-
-        const int32 Count = PolyLineVertices.Num() > 1 && PolyLineVertices[0].Equals(PolyLineVertices.Last(), 1.0)
-            ? PolyLineVertices.Num() - 1
-            : PolyLineVertices.Num();
+        const int32 Count = Polygon.Num();
         if (Count < 3)
         {
-            return false;
+            return true;
         }
-
         bool bInside = false;
         for (int32 i = 0, j = Count - 1; i < Count; j = i++)
         {
-            const FVector& A = PolyLineVertices[i];
-            const FVector& B = PolyLineVertices[j];
-            const bool bCrossesY = (A.Y > PointXY.Y) != (B.Y > PointXY.Y);
-            if (bCrossesY)
+            const FVector2D& A = Polygon[i];
+            const FVector2D& B = Polygon[j];
+            if ((A.Y > PointXY.Y) != (B.Y > PointXY.Y))
             {
                 const double IntersectX = (B.X - A.X) * (PointXY.Y - A.Y) / (B.Y - A.Y) + A.X;
                 if (PointXY.X < IntersectX)
@@ -166,22 +156,181 @@ namespace
         return bInside;
     }
 
-    bool EvaluateWaterBodySubmersion(
-        const AWaterBody& WaterBody,
+    struct FAcousticWaterPhysicsVolEntry
+    {
+        TWeakObjectPtr<const APhysicsVolume> Volume;
+        FBox Bounds = FBox(ForceInit);
+    };
+
+    struct FAcousticWaterBodyEntry
+    {
+        TWeakObjectPtr<const AWaterBody> WaterBody;
+        FBox Bounds = FBox(ForceInit);
+        float ConstantSurfaceZ = 0.0f;
+        TArray<FVector2D> PolygonXY;
+    };
+
+    struct FAcousticWorldWaterSnapshot
+    {
+        double LastRefreshTimeSec = -100.0;
+        int32 LastNonDefaultPhysicsVolumeCount = -1;
+        bool bDirty = true;
+        bool bHooksInstalled = false;
+        TArray<FAcousticWaterPhysicsVolEntry> PhysicsVolumes;
+        TArray<FAcousticWaterBodyEntry> WaterBodies;
+    };
+
+    FRWLock GAcousticWaterCacheLock;
+    TMap<uint32, FAcousticWorldWaterSnapshot> GAcousticWaterCache;
+    bool GAcousticWaterCleanupHooked = false;
+
+    void RefreshAcousticWaterCache(const UWorld& World)
+    {
+        const uint32 WorldId = World.GetUniqueID();
+        const double NowSec = FPlatformTime::Seconds();
+        const int32 PhysVolCount = World.GetNonDefaultPhysicsVolumeCount();
+
+        {
+            FReadScopeLock ReadLock(GAcousticWaterCacheLock);
+            if (const FAcousticWorldWaterSnapshot* Existing = GAcousticWaterCache.Find(WorldId))
+            {
+                const bool bAnyWater = !Existing->PhysicsVolumes.IsEmpty() || !Existing->WaterBodies.IsEmpty();
+                const double IntervalSec = bAnyWater ? 0.35 : 1.5;
+                if (!Existing->bDirty &&
+                    Existing->LastNonDefaultPhysicsVolumeCount == PhysVolCount &&
+                    (NowSec - Existing->LastRefreshTimeSec) < IntervalSec)
+                {
+                    return;
+                }
+            }
+        }
+
+        if (!IsInGameThread())
+        {
+            return;
+        }
+
+        TArray<FAcousticWaterPhysicsVolEntry> NewVolumes;
+        if (PhysVolCount > 0)
+        {
+            for (TActorIterator<APhysicsVolume> It(&World); It; ++It)
+            {
+                const APhysicsVolume* Volume = *It;
+                if (Volume && Volume->bWaterVolume)
+                {
+                    FAcousticWaterPhysicsVolEntry Entry;
+                    Entry.Volume = Volume;
+                    Entry.Bounds = Volume->GetBounds().GetBox();
+                    NewVolumes.Add(MoveTemp(Entry));
+                }
+            }
+        }
+
+        TArray<FAcousticWaterBodyEntry> NewBodies;
+        for (TActorIterator<AWaterBody> It(&World); It; ++It)
+        {
+            const AWaterBody* WaterBody = *It;
+            const UWaterBodyComponent* Comp = WaterBody ? WaterBody->GetWaterBodyComponent() : nullptr;
+            if (!Comp || !Comp->IsRegistered())
+            {
+                continue;
+            }
+            const FBox Bounds = Comp->Bounds.GetBox();
+            if (!Bounds.IsValid)
+            {
+                continue;
+            }
+            FAcousticWaterBodyEntry Entry;
+            Entry.WaterBody = WaterBody;
+            Entry.Bounds = Bounds;
+            Entry.ConstantSurfaceZ = Comp->GetConstantSurfaceZ();
+            if (const UWaterSplineComponent* Spline = WaterBody->GetWaterSpline())
+            {
+                if (Spline->IsClosedLoop() && Spline->GetNumberOfSplinePoints() >= 3)
+                {
+                    TArray<FVector> PolyLine;
+                    Spline->ConvertSplineToPolyLine(ESplineCoordinateSpace::World, 2500.0f, PolyLine);
+                    const int32 RawCount = PolyLine.Num();
+                    const int32 Count = RawCount > 1 && PolyLine[0].Equals(PolyLine.Last(), 1.0)
+                        ? RawCount - 1
+                        : RawCount;
+                    Entry.PolygonXY.Reserve(Count);
+                    for (int32 i = 0; i < Count; ++i)
+                    {
+                        Entry.PolygonXY.Add(FVector2D(PolyLine[i].X, PolyLine[i].Y));
+                    }
+                }
+            }
+            NewBodies.Add(MoveTemp(Entry));
+        }
+
+        FWriteScopeLock WriteLock(GAcousticWaterCacheLock);
+        if (!GAcousticWaterCleanupHooked)
+        {
+            GAcousticWaterCleanupHooked = true;
+            FWorldDelegates::OnWorldCleanup.AddLambda([](UWorld* CleanedWorld, bool, bool)
+            {
+                if (CleanedWorld)
+                {
+                    FWriteScopeLock CleanupLock(GAcousticWaterCacheLock);
+                    GAcousticWaterCache.Remove(CleanedWorld->GetUniqueID());
+                }
+            });
+        }
+        FAcousticWorldWaterSnapshot& Snap = GAcousticWaterCache.FindOrAdd(WorldId);
+        if (!Snap.bHooksInstalled)
+        {
+            Snap.bHooksInstalled = true;
+            const_cast<UWorld&>(World).AddOnActorSpawnedHandler(
+                FOnActorSpawned::FDelegate::CreateLambda([WorldId](AActor* Spawned)
+                {
+                    if (Spawned && (Spawned->IsA<AWaterBody>() || Spawned->IsA<APhysicsVolume>()))
+                    {
+                        FWriteScopeLock DirtyLock(GAcousticWaterCacheLock);
+                        if (FAcousticWorldWaterSnapshot* Found = GAcousticWaterCache.Find(WorldId))
+                        {
+                            Found->bDirty = true;
+                        }
+                    }
+                }));
+        }
+        Snap.LastRefreshTimeSec = NowSec;
+        Snap.LastNonDefaultPhysicsVolumeCount = PhysVolCount;
+        Snap.bDirty = false;
+        Snap.PhysicsVolumes = MoveTemp(NewVolumes);
+        Snap.WaterBodies = MoveTemp(NewBodies);
+    }
+
+    bool WorldHasCachedWater(const UWorld& World)
+    {
+        RefreshAcousticWaterCache(World);
+        FReadScopeLock ReadLock(GAcousticWaterCacheLock);
+        const FAcousticWorldWaterSnapshot* Snap = GAcousticWaterCache.Find(World.GetUniqueID());
+        return Snap && (!Snap->PhysicsVolumes.IsEmpty() || !Snap->WaterBodies.IsEmpty());
+    }
+
+    bool EvaluateWaterBodySubmersionCached(
+        const FAcousticWaterBodyEntry& Entry,
         const FVector& Point,
         float& OutSurfaceZ,
         float& OutImmersionDepthCm)
     {
-        const UWaterBodyComponent* Comp = WaterBody.GetWaterBodyComponent();
+        const AWaterBody* WaterBody = Entry.WaterBody.Get();
+        const UWaterBodyComponent* Comp = WaterBody ? WaterBody->GetWaterBodyComponent() : nullptr;
         if (!Comp || !Comp->IsRegistered())
         {
             return false;
         }
 
-        const FBox Bounds = Comp->Bounds.GetBox();
+        const FBox& Bounds = Entry.Bounds;
         if (!Bounds.IsValid ||
             Point.X < Bounds.Min.X - 32.0 || Point.X > Bounds.Max.X + 32.0 ||
             Point.Y < Bounds.Min.Y - 32.0 || Point.Y > Bounds.Max.Y + 32.0)
+        {
+            return false;
+        }
+
+        if (Entry.PolygonXY.Num() >= 3 && !IsPointInsidePolygonXY(Entry.PolygonXY, FVector2D(Point.X, Point.Y)))
         {
             return false;
         }
@@ -205,26 +354,108 @@ namespace
             return false;
         }
 
-        const UWaterSplineComponent* Spline = WaterBody.GetWaterSpline();
-        if (Spline && Spline->IsClosedLoop() && Spline->GetNumberOfSplinePoints() >= 3)
-        {
-            if (!IsPointInsideWaterSpline2D(*Spline, FVector2D(Point.X, Point.Y)))
-            {
-                return false;
-            }
-        }
-
         OutSurfaceZ = static_cast<float>(Query.GetWaterSurfaceLocation().Z);
         OutImmersionDepthCm = Query.GetImmersionDepth();
         const float MaxDepthCm = FMath::Max(Query.GetWaterSurfaceDepth(), 600.0f);
         return OutImmersionDepthCm <= MaxDepthCm + 250.0f;
     }
 
-    bool IsPointInWaterVolume(const UWorld& World, const FVector& Point)
+    bool IsPointInWaterVolume(const UWorld& World, const FVector& Point, float* OutSurfaceZ = nullptr, float* OutDepthCm = nullptr)
     {
         float DummySurfaceZ = 0.0f;
         float DummyDepth = 0.0f;
-        return UAcousticAudioSubsystem::EvaluateWaterSubmersionAtPoint(World, Point, DummySurfaceZ, DummyDepth);
+        const bool bSub = UAcousticAudioSubsystem::EvaluateWaterSubmersionAtPoint(
+            World, Point,
+            OutSurfaceZ ? *OutSurfaceZ : DummySurfaceZ,
+            OutDepthCm ? *OutDepthCm : DummyDepth);
+        return bSub;
+    }
+
+    /**
+     * Measures exact 3D segment path lengths through water media and counts air<->water boundary crossings
+     * via stratified sampling plus binary boundary localization along Start -> End.
+     */
+    void TraceWaterMediumIntervals(
+        const UWorld& World,
+        const FVector& Start,
+        const FVector& End,
+        float& OutLiquidPathCm,
+        int32& OutInterfaces,
+        bool& OutStartSubmerged,
+        bool& OutEndSubmerged,
+        float& OutEndDepthCm)
+    {
+        OutLiquidPathCm = 0.0f;
+        OutInterfaces = 0;
+        OutStartSubmerged = false;
+        OutEndSubmerged = false;
+        OutEndDepthCm = 0.0f;
+
+        if (!WorldHasCachedWater(World))
+        {
+            return;
+        }
+
+        const float TotalDistanceCm = static_cast<float>((End - Start).Size());
+        float StartSurfaceZ = 0.0f;
+        float StartDepthCm = 0.0f;
+        float EndSurfaceZ = 0.0f;
+        OutStartSubmerged = IsPointInWaterVolume(World, Start, &StartSurfaceZ, &StartDepthCm);
+        OutEndSubmerged = IsPointInWaterVolume(World, End, &EndSurfaceZ, &OutEndDepthCm);
+
+        if (TotalDistanceCm <= 1.0f)
+        {
+            OutLiquidPathCm = (OutStartSubmerged || OutEndSubmerged) ? TotalDistanceCm : 0.0f;
+            return;
+        }
+
+        // Fast endpoint short-circuit check first, plus interior stratified sampling for grazing/tunneling rays.
+        const int32 NumSteps = FMath::Clamp(FMath::CeilToInt(TotalDistanceCm / 25.0f), 16, 48);
+        bool bPrevSub = OutStartSubmerged;
+        float PrevT = 0.0f;
+        float AccumulatedWaterFrac = 0.0f;
+
+        for (int32 Step = 1; Step <= NumSteps; ++Step)
+        {
+            const float CurrT = static_cast<float>(Step) / static_cast<float>(NumSteps);
+            const bool bCurrSub = (Step == NumSteps)
+                ? OutEndSubmerged
+                : IsPointInWaterVolume(World, FMath::Lerp(Start, End, static_cast<double>(CurrT)));
+
+            if (bCurrSub == bPrevSub)
+            {
+                if (bCurrSub)
+                {
+                    AccumulatedWaterFrac += (CurrT - PrevT);
+                }
+            }
+            else
+            {
+                ++OutInterfaces;
+                float Lo = PrevT;
+                float Hi = CurrT;
+                for (int32 Iter = 0; Iter < 5; ++Iter)
+                {
+                    const float Mid = 0.5f * (Lo + Hi);
+                    const bool bMidSub = IsPointInWaterVolume(World, FMath::Lerp(Start, End, static_cast<double>(Mid)));
+                    if (bMidSub == bPrevSub)
+                    {
+                        Lo = Mid;
+                    }
+                    else
+                    {
+                        Hi = Mid;
+                    }
+                }
+                const float TransitionT = 0.5f * (Lo + Hi);
+                AccumulatedWaterFrac += bPrevSub ? (TransitionT - PrevT) : (CurrT - TransitionT);
+            }
+
+            bPrevSub = bCurrSub;
+            PrevT = CurrT;
+        }
+
+        OutLiquidPathCm = FMath::Clamp(TotalDistanceCm * AccumulatedWaterFrac, 0.0f, TotalDistanceCm);
     }
 
     bool IsBlockedByWorldGeometry(const UWorld& World, const FVector& Start, const FVector& End,
@@ -284,59 +515,56 @@ namespace
 
         FHitResult WaterHit;
         bool bHitWater = false;
-        if (World.GetNonDefaultPhysicsVolumeCount() > 0)
+        RefreshAcousticWaterCache(World);
         {
-            for (TActorIterator<APhysicsVolume> It(&World); It; ++It)
+            FReadScopeLock ReadLock(GAcousticWaterCacheLock);
+            if (const FAcousticWorldWaterSnapshot* Snap = GAcousticWaterCache.Find(World.GetUniqueID()))
             {
-                const APhysicsVolume* Volume = *It;
-                if (!Volume || !Volume->bWaterVolume)
+                for (const FAcousticWaterPhysicsVolEntry& Entry : Snap->PhysicsVolumes)
                 {
-                    continue;
-                }
-                if (UBrushComponent* Brush = Volume->GetBrushComponent())
-                {
-                    FHitResult CandidateHit;
-                    if (Brush->LineTraceComponent(CandidateHit, Start, End, Params))
+                    const APhysicsVolume* Volume = Entry.Volume.Get();
+                    if (!Volume || !Volume->bWaterVolume)
                     {
-                        if (!bHitWater || CandidateHit.Distance < WaterHit.Distance)
+                        continue;
+                    }
+                    if (UBrushComponent* Brush = Volume->GetBrushComponent())
+                    {
+                        FHitResult CandidateHit;
+                        if (Brush->LineTraceComponent(CandidateHit, Start, End, Params))
                         {
-                            WaterHit = CandidateHit;
-                            bHitWater = true;
+                            if (!bHitWater || CandidateHit.Distance < WaterHit.Distance)
+                            {
+                                WaterHit = CandidateHit;
+                                bHitWater = true;
+                            }
                         }
                     }
                 }
-            }
-        }
-        for (TActorIterator<AWaterBody> It(&World); It; ++It)
-        {
-            const AWaterBody* WaterBody = *It;
-            const UWaterBodyComponent* Comp = WaterBody ? WaterBody->GetWaterBodyComponent() : nullptr;
-            if (!Comp || !Comp->IsRegistered())
-            {
-                continue;
-            }
-            const float SurfaceZ = Comp->GetConstantSurfaceZ();
-            const double Dz = End.Z - Start.Z;
-            if (FMath::Abs(Dz) > KINDA_SMALL_NUMBER)
-            {
-                const double T = (static_cast<double>(SurfaceZ) - Start.Z) / Dz;
-                if (T > 0.0 && T <= 1.0)
+                const double Dz = End.Z - Start.Z;
+                if (FMath::Abs(Dz) > KINDA_SMALL_NUMBER)
                 {
-                    const FVector IntersectPt = FMath::Lerp(Start, End, T);
-                    float QuerySurfaceZ = SurfaceZ;
-                    float DummyDepth = 0.0f;
-                    if (EvaluateWaterBodySubmersion(*WaterBody, IntersectPt - FVector(0.0, 0.0, 2.0), QuerySurfaceZ, DummyDepth))
+                    for (const FAcousticWaterBodyEntry& Entry : Snap->WaterBodies)
                     {
-                        FHitResult CandidateHit;
-                        CandidateHit.ImpactPoint = FVector(IntersectPt.X, IntersectPt.Y, QuerySurfaceZ);
-                        CandidateHit.Location = CandidateHit.ImpactPoint;
-                        CandidateHit.ImpactNormal = FVector::UpVector;
-                        CandidateHit.Normal = FVector::UpVector;
-                        CandidateHit.Distance = static_cast<float>((CandidateHit.ImpactPoint - Start).Size());
-                        if (!bHitWater || CandidateHit.Distance < WaterHit.Distance)
+                        const double T = (static_cast<double>(Entry.ConstantSurfaceZ) - Start.Z) / Dz;
+                        if (T > 0.0 && T <= 1.0)
                         {
-                            WaterHit = CandidateHit;
-                            bHitWater = true;
+                            const FVector IntersectPt = FMath::Lerp(Start, End, T);
+                            float QuerySurfaceZ = Entry.ConstantSurfaceZ;
+                            float DummyDepth = 0.0f;
+                            if (EvaluateWaterBodySubmersionCached(Entry, IntersectPt - FVector(0.0, 0.0, 2.0), QuerySurfaceZ, DummyDepth))
+                            {
+                                FHitResult CandidateHit;
+                                CandidateHit.ImpactPoint = FVector(IntersectPt.X, IntersectPt.Y, QuerySurfaceZ);
+                                CandidateHit.Location = CandidateHit.ImpactPoint;
+                                CandidateHit.ImpactNormal = FVector::UpVector;
+                                CandidateHit.Normal = FVector::UpVector;
+                                CandidateHit.Distance = static_cast<float>((CandidateHit.ImpactPoint - Start).Size());
+                                if (!bHitWater || CandidateHit.Distance < WaterHit.Distance)
+                                {
+                                    WaterHit = CandidateHit;
+                                    bHitWater = true;
+                                }
+                            }
                         }
                     }
                 }
@@ -372,16 +600,22 @@ namespace
         float& OutLowPassCutoffHz,
         int32& OutSolidBarrierCount,
         float& OutLiquidPathCm,
-        int32& OutAirLiquidInterfaceCount)
+        int32& OutAirLiquidInterfaceCount,
+        bool bForceListenerSubmerged = false)
     {
         const float TotalDistanceCm = static_cast<float>((End - Start).Size());
         if (TotalDistanceCm <= 1.0f)
         {
-            OutTransmissionGain = 1.0f;
-            OutLowPassCutoffHz = 20000.0f;
+            float DummySurfaceZ = 0.0f;
+            float EndDepth = 0.0f;
+            const bool bSub = bForceListenerSubmerged ||
+                UAcousticAudioSubsystem::EvaluateWaterSubmersionAtPoint(World, End, DummySurfaceZ, EndDepth);
             OutSolidBarrierCount = 0;
-            OutLiquidPathCm = 0.0f;
+            OutLiquidPathCm = bSub ? TotalDistanceCm : 0.0f;
             OutAirLiquidInterfaceCount = 0;
+            UAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
+                TotalDistanceCm, 0.0f, 2.4f, 0, OutLiquidPathCm, 0,
+                OutTransmissionGain, OutLowPassCutoffHz, bSub ? FMath::Max(EndDepth, 18.0f) : 0.0f);
             return;
         }
 
@@ -459,104 +693,35 @@ namespace
             }
             else
             {
-                const float Density = PhysMat ? FMath::Max(0.25f, PhysMat->Density) : 2.4f;
+                const bool bIsEngineDefaultPhysMat = !PhysMat || PhysMat->GetFName() == TEXT("DefaultPhysicalMaterial");
+                const float Density = bIsEngineDefaultPhysMat ? 2.2f : FMath::Max(0.25f, PhysMat->Density);
                 SolidThicknessCm += BarrierThickness;
                 WeightedDensitySum += Density * BarrierThickness;
                 ++SolidBarriers;
             }
         }
 
-        // Measure traversed path inside UE5 water volumes, UE5 WaterBodies, and air<->liquid boundary crossings.
         float VolumeLiquidCm = 0.0f;
         int32 VolumeInterfaces = 0;
-        if (World.GetNonDefaultPhysicsVolumeCount() > 0)
-        {
-            for (TActorIterator<APhysicsVolume> It(&World); It; ++It)
-            {
-                const APhysicsVolume* Volume = *It;
-                if (!Volume || !Volume->bWaterVolume)
-                {
-                    continue;
-                }
-                const bool bStartInside = Volume->EncompassesPoint(Start);
-                const bool bEndInside = Volume->EncompassesPoint(End);
-                if (bStartInside && bEndInside)
-                {
-                    VolumeLiquidCm += TotalDistanceCm;
-                }
-                else if (UBrushComponent* Brush = Volume->GetBrushComponent())
-                {
-                    FHitResult EnterHit;
-                    FHitResult LeaveHit;
-                    const bool bHitForward = Brush->LineTraceComponent(EnterHit, Start, End, Params);
-                    const bool bHitReverse = Brush->LineTraceComponent(LeaveHit, End, Start, Params);
-                    if (bStartInside != bEndInside)
-                    {
-                        ++VolumeInterfaces;
-                        if (bStartInside && bHitReverse)
-                        {
-                            VolumeLiquidCm += static_cast<float>((LeaveHit.ImpactPoint - Start).Size());
-                        }
-                        else if (bEndInside && bHitForward)
-                        {
-                            VolumeLiquidCm += static_cast<float>((End - EnterHit.ImpactPoint).Size());
-                        }
-                        else
-                        {
-                            VolumeLiquidCm += TotalDistanceCm * 0.5f;
-                        }
-                    }
-                    else if (bHitForward && bHitReverse)
-                    {
-                        VolumeInterfaces += 2;
-                        VolumeLiquidCm += FMath::Max(0.0f, static_cast<float>((LeaveHit.ImpactPoint - EnterHit.ImpactPoint).Size()));
-                    }
-                }
-            }
-        }
+        bool bStartSubmerged = false;
+        bool bEndSubmerged = false;
+        float EndDepthCm = 0.0f;
+        TraceWaterMediumIntervals(
+            World, Start, End, VolumeLiquidCm, VolumeInterfaces,
+            bStartSubmerged, bEndSubmerged, EndDepthCm);
 
-        // Also evaluate UE5 WaterBody actors (Lake / Custom / Ocean / River) along the segment.
-        for (TActorIterator<AWaterBody> It(&World); It; ++It)
+        if (bForceListenerSubmerged && !bEndSubmerged)
         {
-            const AWaterBody* WaterBody = *It;
-            if (!WaterBody)
+            bEndSubmerged = true;
+            EndDepthCm = FMath::Max(EndDepthCm, 22.0f);
+            if (!bStartSubmerged && VolumeInterfaces == 0)
             {
-                continue;
+                VolumeInterfaces = 1;
+                VolumeLiquidCm = FMath::Max(VolumeLiquidCm, EndDepthCm);
             }
-            float StartSurfaceZ = 0.0f;
-            float StartDepth = 0.0f;
-            float EndSurfaceZ = 0.0f;
-            float EndDepth = 0.0f;
-            const bool bStartSub = EvaluateWaterBodySubmersion(*WaterBody, Start, StartSurfaceZ, StartDepth);
-            const bool bEndSub = EvaluateWaterBodySubmersion(*WaterBody, End, EndSurfaceZ, EndDepth);
-
-            if (bStartSub && bEndSub)
+            else if (bStartSubmerged && VolumeLiquidCm < 1.0f)
             {
-                VolumeLiquidCm += TotalDistanceCm;
-            }
-            else if (bStartSub != bEndSub)
-            {
-                ++VolumeInterfaces;
-                const float SurfaceZ = bEndSub ? EndSurfaceZ : StartSurfaceZ;
-                const double Dz = End.Z - Start.Z;
-                float SubFrac = 0.5f;
-                if (FMath::Abs(Dz) > KINDA_SMALL_NUMBER)
-                {
-                    const double T = FMath::Clamp((static_cast<double>(SurfaceZ) - Start.Z) / Dz, 0.0, 1.0);
-                    SubFrac = bEndSub ? static_cast<float>(1.0 - T) : static_cast<float>(T);
-                }
-                VolumeLiquidCm += TotalDistanceCm * FMath::Clamp(SubFrac, 0.05f, 0.95f);
-            }
-            else
-            {
-                const FVector MidPt = (Start + End) * 0.5;
-                float MidSurfaceZ = 0.0f;
-                float MidDepth = 0.0f;
-                if (EvaluateWaterBodySubmersion(*WaterBody, MidPt, MidSurfaceZ, MidDepth))
-                {
-                    VolumeInterfaces += 2;
-                    VolumeLiquidCm += TotalDistanceCm * 0.4f;
-                }
+                VolumeLiquidCm = TotalDistanceCm;
             }
         }
 
@@ -575,7 +740,8 @@ namespace
             OutLiquidPathCm,
             OutAirLiquidInterfaceCount,
             OutTransmissionGain,
-            OutLowPassCutoffHz);
+            OutLowPassCutoffHz,
+            bEndSubmerged ? FMath::Max(EndDepthCm, 18.0f) : 0.0f);
     }
 
     void EvaluateAirDetourPaths(
@@ -586,7 +752,9 @@ namespace
         float DirectDistanceCm,
         bool& OutHasOpenAirPath,
         float& OutOpenPathFraction,
-        float& OutBestDetourRatio)
+        float& OutBestDetourRatio,
+        float& OutBestDetourLiquidCm,
+        int32& OutBestDetourInterfaces)
     {
         const FVector Delta = ListenerLocation - SourceTraceOrigin;
         const FVector Forward = Delta.GetSafeNormal();
@@ -623,17 +791,44 @@ namespace
         int32 ClearPaths = 0;
         const float SafeDirectCm = FMath::Max(25.0f, DirectDistanceCm);
         float BestDetourLengthCm = MAX_flt;
+        OutBestDetourLiquidCm = 0.0f;
+        OutBestDetourInterfaces = 0;
+
+        auto ConsiderCandidate = [&](const TArrayView<const FVector> Waypoints)
+        {
+            float TotalLenCm = 0.0f;
+            float TotalLiquidCm = 0.0f;
+            int32 TotalInterfaces = 0;
+            for (int32 i = 0; i + 1 < Waypoints.Num(); ++i)
+            {
+                const FVector& A = Waypoints[i];
+                const FVector& B = Waypoints[i + 1];
+                if (IsBlockedByWorldGeometry(World, A, B, Params))
+                {
+                    return;
+                }
+                TotalLenCm += static_cast<float>((B - A).Size());
+                float SegLiq = 0.0f;
+                int32 SegIf = 0;
+                bool bDummyStart = false, bDummyEnd = false;
+                float DummyDepth = 0.0f;
+                TraceWaterMediumIntervals(World, A, B, SegLiq, SegIf, bDummyStart, bDummyEnd, DummyDepth);
+                TotalLiquidCm += SegLiq;
+                TotalInterfaces += SegIf;
+            }
+            ++ClearPaths;
+            if (TotalLenCm < BestDetourLengthCm)
+            {
+                BestDetourLengthCm = TotalLenCm;
+                OutBestDetourLiquidCm = TotalLiquidCm;
+                OutBestDetourInterfaces = TotalInterfaces;
+            }
+        };
 
         for (const FVector& Probe : SingleHopProbes)
         {
-            if (!IsBlockedByWorldGeometry(World, SourceTraceOrigin, Probe, Params) &&
-                !IsBlockedByWorldGeometry(World, Probe, ListenerLocation, Params))
-            {
-                ++ClearPaths;
-                const float PathLen = static_cast<float>(
-                    (Probe - SourceTraceOrigin).Size() + (ListenerLocation - Probe).Size());
-                BestDetourLengthCm = FMath::Min(BestDetourLengthCm, PathLen);
-            }
+            const FVector Waypoints[3] = { SourceTraceOrigin, Probe, ListenerLocation };
+            ConsiderCandidate(Waypoints);
         }
 
         // Check two-hop doorway/corridor air paths around elongated off-center obstacles.
@@ -649,15 +844,8 @@ namespace
         {
             const FVector P1 = SourceTraceOrigin + Offset;
             const FVector P2 = ListenerLocation + Offset;
-            if (!IsBlockedByWorldGeometry(World, SourceTraceOrigin, P1, Params) &&
-                !IsBlockedByWorldGeometry(World, P1, P2, Params) &&
-                !IsBlockedByWorldGeometry(World, P2, ListenerLocation, Params))
-            {
-                ++ClearPaths;
-                const float PathLen = static_cast<float>(
-                    (P1 - SourceTraceOrigin).Size() + (P2 - P1).Size() + (ListenerLocation - P2).Size());
-                BestDetourLengthCm = FMath::Min(BestDetourLengthCm, PathLen);
-            }
+            const FVector Waypoints[4] = { SourceTraceOrigin, P1, P2, ListenerLocation };
+            ConsiderCandidate(Waypoints);
         }
 
         OutHasOpenAirPath = ClearPaths > 0;
@@ -676,8 +864,14 @@ namespace
         bool bListenerSubmerged)
     {
         TArray<FEarlyReflectionTap> ResultTaps;
-        const FVector SourceOrigin = SourceLocation + FVector(0.0, 0.0, 30.0);
-        const bool bSubmerged = bListenerSubmerged || IsPointInWaterVolume(World, ListenerLocation) || IsPointInWaterVolume(World, SourceOrigin);
+        float SourceWaterZ = 0.0f;
+        float SourceWaterDepth = 0.0f;
+        const bool bSourceInWater = IsPointInWaterVolume(World, SourceLocation, &SourceWaterZ, &SourceWaterDepth);
+        const float SafeOriginLiftCm = bSourceInWater
+            ? FMath::Min(6.0f, FMath::Max(0.0f, SourceWaterDepth - 2.0f))
+            : 12.0f;
+        const FVector SourceOrigin = SourceLocation + FVector(0.0, 0.0, SafeOriginLiftCm);
+        const bool bSubmerged = bListenerSubmerged || IsPointInWaterVolume(World, ListenerLocation) || bSourceInWater;
         if (Environment.EnclosureRatio < 0.20f && !bSubmerged)
         {
             return ResultTaps;
@@ -738,11 +932,11 @@ namespace
             int32 ReturnInterfaces = 0;
             TraceWorldSegmentTransmission(
                 World, ReflectionStart, ListenerLocation, Params,
-                ReturnGain, ReturnCutoffHz, ReturnBarriers, ReturnLiquidCm, ReturnInterfaces);
+                ReturnGain, ReturnCutoffHz, ReturnBarriers, ReturnLiquidCm, ReturnInterfaces, bSubmerged);
 
             const float OutboundMediumLoss = bSubmerged
-                ? FMath::Exp(-0.00075f * Hit.Distance)
-                : FMath::Exp(-0.00014f * Hit.Distance);
+                ? FMath::Exp(-0.0018f * Hit.Distance)
+                : FMath::Exp(-5.75e-6f * Hit.Distance);
 
             const float EffectiveGain = SurfaceGain * ReturnGain * OutboundMediumLoss;
             if (EffectiveGain < 0.025f)
@@ -915,13 +1109,15 @@ void UAcousticAudioSubsystem::ConfigureAcousticAttenuationSettings(
 
     InOutSettings.bAttenuateWithLPF = true;
     InOutSettings.AbsorptionMethod = EAirAbsorptionMethod::Linear;
-    InOutSettings.LPFRadiusMin = 250.0f;
-    InOutSettings.LPFRadiusMax = 4500.0f;
+    InOutSettings.LPFRadiusMin = 300.0f;
+    InOutSettings.LPFRadiusMax = 10000.0f;
     InOutSettings.LPFFrequencyAtMin = 20000.0f;
-    InOutSettings.LPFFrequencyAtMax = 1800.0f;
+    InOutSettings.LPFFrequencyAtMax = 4330.0f;
     InOutSettings.bEnableLogFrequencyScaling = true;
 
-    InOutSettings.bEnableOcclusion = true;
+    // UAcousticAudioSubsystem evaluates multi-barrier Mass Law, Maekawa diffraction, and mixed water/air paths directly;
+    // disabling UE5's coarse single-ray occlusion avoids double-attenuating walls on top of physical transmission.
+    InOutSettings.bEnableOcclusion = false;
     InOutSettings.OcclusionTraceChannel = ECC_Visibility;
     InOutSettings.OcclusionLowPassFilterFrequency = 1050.0f;
     InOutSettings.OcclusionVolumeAttenuation = 0.25f;
@@ -1014,8 +1210,8 @@ void UAcousticAudioSubsystem::EvaluateSurfaceReflectionResponse(
     const float GeometricSpread = (SafeDirectCm + 180.0f) / (TotalReflectedPathCm + 180.0f);
     if (bSubmergedInLiquid)
     {
-        OutReflectionGain = FMath::Clamp(GeometricSpread * 0.44f, 0.12f, 0.36f);
-        OutLowPassCutoffHz = FMath::Clamp(720.0f - (TotalReflectedPathCm * 0.08f), 420.0f, 680.0f);
+        OutReflectionGain = FMath::Clamp(GeometricSpread * 0.22f, 0.05f, 0.20f);
+        OutLowPassCutoffHz = FMath::Clamp(290.0f - (TotalReflectedPathCm * 0.025f), 180.0f, 280.0f);
     }
     else if (bIsLiquidSurface)
     {
@@ -1029,7 +1225,7 @@ void UAcousticAudioSubsystem::EvaluateSurfaceReflectionResponse(
         const float SolidReflectivity = FMath::Clamp(0.32f + ClampedRestitution * 0.14f + DensityFactor, 0.28f, 0.44f);
         OutReflectionGain = FMath::Clamp(GeometricSpread * SolidReflectivity, 0.08f, 0.32f);
         const float MaterialBrightness = FMath::Lerp(2800.0f, 4800.0f, ClampedRestitution);
-        OutLowPassCutoffHz = FMath::Clamp(MaterialBrightness - (TotalReflectedPathCm * 0.65f), 1100.0f, 4600.0f);
+        OutLowPassCutoffHz = FMath::Clamp(MaterialBrightness - (TotalReflectedPathCm * 0.42f), 1400.0f, 4800.0f);
     }
 }
 
@@ -1041,54 +1237,61 @@ void UAcousticAudioSubsystem::EvaluateSegmentTransmissionPhysics(
     float LiquidPathCm,
     int32 AirLiquidInterfaceCount,
     float& OutTransmissionGain,
-    float& OutLowPassCutoffHz)
+    float& OutLowPassCutoffHz,
+    float SubmergedListenerDepthCm)
 {
     const float SafeDistCm = FMath::Max(0.0f, TotalDistanceCm);
     const float ClampedLiquidCm = FMath::Clamp(LiquidPathCm, 0.0f, SafeDistCm);
     const float AirDistCm = FMath::Max(0.0f, SafeDistCm - ClampedLiquidCm);
 
-    const float AirMediumGain = FMath::Exp(-0.00014f * AirDistCm);
-    const float LiquidMediumGain = FMath::Exp(-0.00090f * ClampedLiquidCm);
+    // ISO 9613-1 standard air attenuation (~0.005 dB/m @ 1 kHz broadband, -3 dB cutoff at sqrt(3 / (k * d_m))).
+    const float AirMediumGain = FMath::Exp(-5.75e-6f * AirDistCm);
+    const float AirDistMeters = FMath::Max(1.0f, AirDistCm * 0.01f);
+    const float AirCutoffHz = FMath::Clamp(43300.0f / FMath::Sqrt(AirDistMeters), 2200.0f, 20000.0f);
 
+    // Bounded-pool liquid dispersion + Rayleigh/Fresnel impedance transmission across air<->water boundaries.
+    const float LiquidMediumGain = FMath::Exp(-0.0018f * ClampedLiquidCm);
     const float BoundaryGain = AirLiquidInterfaceCount > 0
-        ? FMath::Pow(0.28f, static_cast<float>(FMath::Min(AirLiquidInterfaceCount, 4)))
+        ? FMath::Pow(0.16f, static_cast<float>(FMath::Min(AirLiquidInterfaceCount, 4)))
+        : 1.0f;
+
+    // Submerged tympanic/ossicular mass-loading and trapped ear-canal damping when listener head is underwater.
+    const float SubmergedEarGain = SubmergedListenerDepthCm > 0.0f
+        ? FMath::Lerp(0.55f, 0.42f, FMath::Clamp(SubmergedListenerDepthCm / 35.0f, 0.0f, 1.0f))
         : 1.0f;
 
     float SolidGain = 1.0f;
     float SolidCutoffHz = 20000.0f;
     if (SolidBarrierCount > 0 && SolidThicknessCm > 0.0f)
     {
+        // Architectural Mass Law + structural flanking/internal viscoelastic damping scaled cleanly by thickness & density.
         const float SurfaceMassKgPerM2 = FMath::Max(1.0f, 10.0f * FMath::Max(0.2f, SolidAverageDensity) * SolidThicknessCm);
-        const float ChiMassLaw = SurfaceMassKgPerM2 / 35.0f;
-        const float MassLawFactor = 1.0f / FMath::Sqrt(1.0f + ChiMassLaw * ChiMassLaw);
-        const float SolidInternalDamping = FMath::Exp(-0.012f * SolidThicknessCm);
-        const float ImpedanceJump = FMath::Pow(0.55f, static_cast<float>(FMath::Min(SolidBarrierCount, 4)));
-        SolidGain = FMath::Clamp(ImpedanceJump * MassLawFactor * SolidInternalDamping, 0.04f, 0.85f);
+        const float ChiMassLaw = SurfaceMassKgPerM2 / 110.0f;
+        const float MassLawFactor = FMath::Pow(1.0f + ChiMassLaw * ChiMassLaw, -0.28f);
+        const float SolidInternalDamping = FMath::Exp(-0.0045f * SolidThicknessCm);
+        const float ImpedanceJump = FMath::Pow(0.78f, static_cast<float>(FMath::Min(SolidBarrierCount, 4)));
+        SolidGain = FMath::Clamp(ImpedanceJump * MassLawFactor * SolidInternalDamping, 0.04f, 0.90f);
 
         SolidCutoffHz = FMath::Clamp(
-            5500.0f / (1.0f + 0.055f * FMath::Max(0.2f, SolidAverageDensity) * SolidThicknessCm),
-            480.0f,
+            5500.0f / (1.0f + 0.032f * FMath::Max(0.2f, SolidAverageDensity) * SolidThicknessCm),
+            420.0f,
             9500.0f);
     }
 
-    const float AirCutoffHz = FMath::GetMappedRangeValueClamped(
-        FVector2D(250.0f, 4500.0f),
-        FVector2D(20000.0f, 1800.0f),
-        AirDistCm);
-
     float LiquidCutoffHz = 20000.0f;
-    if (ClampedLiquidCm > 1.0f || AirLiquidInterfaceCount > 0)
+    if (ClampedLiquidCm > 0.5f || AirLiquidInterfaceCount > 0)
     {
-        // Depth-progressive underwater muffle: crossing air->water to submerged ears sharply cuts highs down to ~420 Hz.
-        const float ImmersionFraction = FMath::Clamp(ClampedLiquidCm / 40.0f, 0.0f, 1.0f);
-        const float InterfaceStartHz = AirLiquidInterfaceCount > 0 ? 1050.0f : 560.0f;
-        LiquidCutoffHz = FMath::Clamp(
-            FMath::Lerp(InterfaceStartHz, 420.0f, ImmersionFraction),
-            400.0f,
-            1800.0f);
+        const float WaterViscousCutoff = FMath::Clamp(68000.0f / FMath::Max(ClampedLiquidCm, 45.0f), 320.0f, 1400.0f);
+        const float InterfaceCapCutoff = AirLiquidInterfaceCount > 0 ? 520.0f : 1400.0f;
+        LiquidCutoffHz = FMath::Min(WaterViscousCutoff, InterfaceCapCutoff);
+    }
+    if (SubmergedListenerDepthCm > 0.0f)
+    {
+        const float SubmergedEarCutoff = FMath::Lerp(320.0f, 190.0f, FMath::Clamp(SubmergedListenerDepthCm / 35.0f, 0.0f, 1.0f));
+        LiquidCutoffHz = FMath::Min(LiquidCutoffHz, SubmergedEarCutoff);
     }
 
-    OutTransmissionGain = FMath::Clamp(AirMediumGain * LiquidMediumGain * BoundaryGain * SolidGain, 0.0f, 1.0f);
+    OutTransmissionGain = FMath::Clamp(AirMediumGain * LiquidMediumGain * BoundaryGain * SubmergedEarGain * SolidGain, 0.0f, 1.0f);
     OutLowPassCutoffHz = FMath::Min(AirCutoffHz, FMath::Min(LiquidCutoffHz, SolidCutoffHz));
 }
 
@@ -1112,19 +1315,21 @@ bool UAcousticAudioSubsystem::EvaluateWaterSubmersionAtPoint(
     float& OutWaterSurfaceZ,
     float& OutImmersionDepthCm)
 {
+    RefreshAcousticWaterCache(World);
+
     bool bSubmerged = false;
     float BestDepth = 0.0f;
     float BestSurfaceZ = 0.0f;
 
-    if (World.GetNonDefaultPhysicsVolumeCount() > 0)
+    FReadScopeLock ReadLock(GAcousticWaterCacheLock);
+    if (const FAcousticWorldWaterSnapshot* Snap = GAcousticWaterCache.Find(World.GetUniqueID()))
     {
-        for (TActorIterator<APhysicsVolume> It(&World); It; ++It)
+        for (const FAcousticWaterPhysicsVolEntry& Entry : Snap->PhysicsVolumes)
         {
-            const APhysicsVolume* Volume = *It;
+            const APhysicsVolume* Volume = Entry.Volume.Get();
             if (Volume && Volume->bWaterVolume && Volume->EncompassesPoint(Point))
             {
-                const FBox Box = Volume->GetBounds().GetBox();
-                const float SurfaceZ = static_cast<float>(Box.Max.Z);
+                const float SurfaceZ = static_cast<float>(Entry.Bounds.Max.Z);
                 const float DepthCm = FMath::Max(0.1f, SurfaceZ - static_cast<float>(Point.Z));
                 if (!bSubmerged || DepthCm > BestDepth)
                 {
@@ -1134,20 +1339,19 @@ bool UAcousticAudioSubsystem::EvaluateWaterSubmersionAtPoint(
                 }
             }
         }
-    }
 
-    for (TActorIterator<AWaterBody> It(&World); It; ++It)
-    {
-        const AWaterBody* WaterBody = *It;
-        float CandidateSurfaceZ = 0.0f;
-        float CandidateDepth = 0.0f;
-        if (WaterBody && EvaluateWaterBodySubmersion(*WaterBody, Point, CandidateSurfaceZ, CandidateDepth))
+        for (const FAcousticWaterBodyEntry& Entry : Snap->WaterBodies)
         {
-            if (!bSubmerged || CandidateDepth > BestDepth)
+            float CandidateSurfaceZ = 0.0f;
+            float CandidateDepth = 0.0f;
+            if (EvaluateWaterBodySubmersionCached(Entry, Point, CandidateSurfaceZ, CandidateDepth))
             {
-                bSubmerged = true;
-                BestDepth = CandidateDepth;
-                BestSurfaceZ = CandidateSurfaceZ;
+                if (!bSubmerged || CandidateDepth > BestDepth)
+                {
+                    bSubmerged = true;
+                    BestDepth = CandidateDepth;
+                    BestSurfaceZ = CandidateSurfaceZ;
+                }
             }
         }
     }
@@ -1191,7 +1395,11 @@ FAcousticSourcePathResult UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
     const FVector Delta = ListenerLocation - SourceLocation;
     Result.DistanceCm = static_cast<float>(Delta.Size());
 
-    if (Result.DistanceCm < 25.0f && !bListenerSubmerged)
+    float SourceSurfaceZ = 0.0f;
+    float SourceDepthCm = 0.0f;
+    const bool bSourceSubmerged = EvaluateWaterSubmersionAtPoint(World, SourceLocation, SourceSurfaceZ, SourceDepthCm);
+
+    if (Result.DistanceCm < 25.0f && !bListenerSubmerged && !bSourceSubmerged)
     {
         Result.DirectVisibility = 1.0f;
         Result.DiffractionVisibility = 1.0f;
@@ -1202,8 +1410,18 @@ FAcousticSourcePathResult UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
         return Result;
     }
 
-    const FVector SourceTraceOrigin = SourceLocation + FVector(0.0, 0.0, 20.0);
+    // Keep submerged emission points strictly below the water surface so shallow footsteps/beacons trace through water first.
+    const float SafeLiftCm = bSourceSubmerged
+        ? FMath::Min(4.0f, FMath::Max(0.0f, SourceDepthCm - 2.0f))
+        : 4.0f;
+    const FVector SourceTraceOrigin = SourceLocation + FVector(0.0, 0.0, SafeLiftCm);
     const FCollisionQueryParams Params = BuildAcousticTraceParams(IgnoredActors);
+
+    float ListenerSurfaceZ = 0.0f;
+    float ListenerDepthCm = 0.0f;
+    const bool bEndpointInWater = bListenerSubmerged ||
+        EvaluateWaterSubmersionAtPoint(World, ListenerLocation, ListenerSurfaceZ, ListenerDepthCm);
+    const float EffectiveListenerDepthCm = bEndpointInWater ? FMath::Max(ListenerDepthCm, 22.0f) : 0.0f;
 
     float SegmentGain = 1.0f;
     float SegmentCutoffHz = 20000.0f;
@@ -1212,39 +1430,13 @@ FAcousticSourcePathResult UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
     int32 AirLiquidInterfaces = 0;
     TraceWorldSegmentTransmission(
         World, SourceTraceOrigin, ListenerLocation, Params,
-        SegmentGain, SegmentCutoffHz, SolidBarriers, LiquidPathCm, AirLiquidInterfaces);
-
-    // Ensure submerged pawn head reception always models air->liquid interface & submerged ear filtering if trace grazed surface.
-    float ListenerSurfaceZ = 0.0f;
-    float ListenerDepthCm = 0.0f;
-    const bool bEndpointInWater = bListenerSubmerged ||
-        EvaluateWaterSubmersionAtPoint(World, ListenerLocation, ListenerSurfaceZ, ListenerDepthCm);
-    if (bEndpointInWater && LiquidPathCm < 1.0f)
-    {
-        float SourceSurfaceZ = 0.0f;
-        float SourceDepthCm = 0.0f;
-        const bool bSourceInWater = EvaluateWaterSubmersionAtPoint(World, SourceTraceOrigin, SourceSurfaceZ, SourceDepthCm);
-        LiquidPathCm = FMath::Max(LiquidPathCm, FMath::Max(ListenerDepthCm, 18.0f));
-        if (!bSourceInWater)
-        {
-            AirLiquidInterfaces = FMath::Max(AirLiquidInterfaces, 1);
-        }
-        EvaluateSegmentTransmissionPhysics(
-            FMath::Max(25.0f, Result.DistanceCm),
-            0.0f,
-            2.4f,
-            SolidBarriers,
-            LiquidPathCm,
-            AirLiquidInterfaces,
-            SegmentGain,
-            SegmentCutoffHz);
-    }
+        SegmentGain, SegmentCutoffHz, SolidBarriers, LiquidPathCm, AirLiquidInterfaces, bEndpointInWater);
 
     Result.LiquidPathCm = LiquidPathCm;
     Result.AirLiquidInterfaceCount = AirLiquidInterfaces;
 
     const bool bDirectBlocked = SolidBarriers > 0;
-    const bool bMediumAltered = LiquidPathCm > 1.0f || AirLiquidInterfaces > 0 || bEndpointInWater;
+    const bool bMediumAltered = LiquidPathCm > 0.5f || AirLiquidInterfaces > 0 || bEndpointInWater || bSourceSubmerged;
     Result.DirectVisibility = bDirectBlocked ? 0.0f : 1.0f;
 
     const float SpreadingGain = ComputeSphericalSpreadingGain(Result.DistanceCm);
@@ -1261,7 +1453,7 @@ FAcousticSourcePathResult UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
     }
     else
     {
-        const float PreDiffractionAmplitude = SafeSourceVol * SpreadingGain * FMath::Max(SegmentGain, 0.55f);
+        const float PreDiffractionAmplitude = SafeSourceVol * SpreadingGain * FMath::Max(SegmentGain, 0.70f);
         if (PreDiffractionAmplitude <= MinThreshold * 0.5f)
         {
             Result.bHasOpenAirPath = false;
@@ -1275,37 +1467,64 @@ FAcousticSourcePathResult UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
             bool bOpenAirPath = false;
             float OpenPathFraction = 0.0f;
             float BestDetourRatio = 4.0f;
+            float BestDetourLiquidCm = 0.0f;
+            int32 BestDetourInterfaces = 0;
             EvaluateAirDetourPaths(
                 World, SourceTraceOrigin, ListenerLocation, Params, Result.DistanceCm,
-                bOpenAirPath, OpenPathFraction, BestDetourRatio);
+                bOpenAirPath, OpenPathFraction, BestDetourRatio, BestDetourLiquidCm, BestDetourInterfaces);
 
             Result.bHasOpenAirPath = bOpenAirPath;
             Result.BestAirDetourRatio = BestDetourRatio;
 
             if (bOpenAirPath)
             {
-                // Partial obstacle: open air propagation remains available around/over the barrier -> smaller attenuation.
+                // Partial obstacle: physical Maekawa/Kurze-Anderson barrier diffraction over/around open air paths.
                 Result.DiffractionVisibility = FMath::Clamp(FMath::Max(OpenPathFraction, 0.35f), 0.0f, 1.0f);
-                const float StretchFactor = FMath::Pow(1.0f / FMath::Clamp(BestDetourRatio, 1.0f, 4.0f), 0.50f);
-                float AirDetourGain = FMath::Clamp(
-                    StretchFactor * FMath::Lerp(0.56f, 0.86f, OpenPathFraction),
-                    0.46f,
-                    0.86f);
-                if (bEndpointInWater || LiquidPathCm > 1.0f || AirLiquidInterfaces > 0)
+                const float AirSpeedCmPerSec = GetConfiguredAirSoundSpeedCmPerSec();
+                const float DeltaCm = FMath::Max(5.0f, (BestDetourRatio - 1.0f) * Result.DistanceCm);
+                const float CharWavelengthCm = AirSpeedCmPerSec / 400.0f;
+                const float FresnelN = (2.0f * DeltaCm) / CharWavelengthCm;
+                const float DetourSpread = 1.0f / FMath::Clamp(BestDetourRatio, 1.0f, 3.5f);
+                const float FresnelFactor = 1.0f / FMath::Sqrt(1.0f + 0.38f * FresnelN);
+                const float OpennessWeight = FMath::Lerp(0.76f, 1.0f, OpenPathFraction);
+                const float MaekawaGain = FMath::Clamp(DetourSpread * FresnelFactor * OpennessWeight, 0.42f, 0.90f);
+
+                const float DetourTotalDistCm = FMath::Max(25.0f, Result.DistanceCm * BestDetourRatio);
+                float DetourMediumGain = 1.0f;
+                float DetourMediumCutoff = 20000.0f;
+                EvaluateSegmentTransmissionPhysics(
+                    DetourTotalDistCm,
+                    0.0f,
+                    2.4f,
+                    0,
+                    BestDetourLiquidCm,
+                    BestDetourInterfaces,
+                    DetourMediumGain,
+                    DetourMediumCutoff,
+                    EffectiveListenerDepthCm);
+
+                const float DiffractedPathGain = MaekawaGain * DetourMediumGain;
+                const float MaekawaCutoffHz = FMath::Clamp(
+                    (12.0f * AirSpeedCmPerSec) / FMath::Max(DeltaCm, 30.0f),
+                    1800.0f,
+                    14500.0f);
+
+                if (DiffractedPathGain >= SegmentGain)
                 {
-                    float MediumOnlyGain = 1.0f;
-                    float MediumOnlyCutoff = 20000.0f;
-                    EvaluateSegmentTransmissionPhysics(
-                        Result.DistanceCm, 0.0f, 2.4f, 0, LiquidPathCm, AirLiquidInterfaces,
-                        MediumOnlyGain, MediumOnlyCutoff);
-                    AirDetourGain *= MediumOnlyGain;
+                    Result.TransmissionGain = FMath::Clamp(DiffractedPathGain, 0.0f, 0.92f);
+                    Result.LowPassCutoffHz = FMath::Min(MaekawaCutoffHz, DetourMediumCutoff);
+                    Result.LiquidPathCm = BestDetourLiquidCm;
+                    Result.AirLiquidInterfaceCount = BestDetourInterfaces;
                 }
-                Result.TransmissionGain = FMath::Clamp(FMath::Max(SegmentGain, AirDetourGain), 0.0f, 0.90f);
-                Result.LowPassCutoffHz = FMath::Lerp(3200.0f, 8400.0f, OpenPathFraction);
+                else
+                {
+                    Result.TransmissionGain = SegmentGain;
+                    Result.LowPassCutoffHz = SegmentCutoffHz;
+                }
             }
             else
             {
-                // Complete obstacle with no air path anywhere -> heavy solid Mass-Law attenuation and muffling.
+                // Complete obstacle with no air path anywhere -> solid Mass-Law transmission scaled by wall thickness.
                 Result.DiffractionVisibility = 0.0f;
                 Result.TransmissionGain = SegmentGain;
                 Result.LowPassCutoffHz = SegmentCutoffHz;
@@ -1315,19 +1534,24 @@ FAcousticSourcePathResult UAcousticAudioSubsystem::EvaluateSourceAcousticPath(
 
     if (bEndpointInWater)
     {
-        const float MaxUnderwaterCutoff = FMath::Lerp(680.0f, 440.0f, FMath::Clamp(ListenerDepthCm / 45.0f, 0.0f, 1.0f));
+        const float MaxUnderwaterCutoff = FMath::Lerp(320.0f, 190.0f, FMath::Clamp(EffectiveListenerDepthCm / 35.0f, 0.0f, 1.0f));
         Result.LowPassCutoffHz = FMath::Min(Result.LowPassCutoffHz, MaxUnderwaterCutoff);
     }
 
-    Result.EffectivePropagatedAmplitude = SafeSourceVol * SpreadingGain * Result.TransmissionGain;
+    const bool bUsesUnderwaterPropagation =
+        bEndpointInWater || bSourceSubmerged || Result.LiquidPathCm > 0.5f || Result.AirLiquidInterfaceCount > 0;
+    Result.UnderwaterGainMultiplier = bUsesUnderwaterPropagation ? GetUnderwaterVolumeMultiplier() : 1.0f;
+
+    Result.EffectivePropagatedAmplitude =
+        SafeSourceVol * SpreadingGain * Result.TransmissionGain * Result.UnderwaterGainMultiplier;
     if (Result.EffectivePropagatedAmplitude <= MinThreshold)
     {
         Result.bBelowAudibleThreshold = true;
         Result.TransmissionGain = 0.0f;
     }
-    else if (Result.EffectivePropagatedAmplitude < MinThreshold * 2.0f)
+    else if (Result.EffectivePropagatedAmplitude < MinThreshold * 1.6f)
     {
-        const float Taper = FMath::SmoothStep(MinThreshold, MinThreshold * 2.0f, Result.EffectivePropagatedAmplitude);
+        const float Taper = FMath::SmoothStep(MinThreshold, MinThreshold * 1.6f, Result.EffectivePropagatedAmplitude);
         Result.TransmissionGain *= Taper;
     }
 
@@ -1407,6 +1631,12 @@ float UAcousticAudioSubsystem::GetGlobalVolumeMultiplier()
     return Settings ? FMath::Clamp(Settings->GlobalVolumeMultiplier, 0.05f, 16.0f) : 1.0f;
 }
 
+float UAcousticAudioSubsystem::GetUnderwaterVolumeMultiplier()
+{
+    const UAcousticAudioSettings* Settings = GetDefault<UAcousticAudioSettings>();
+    return Settings ? FMath::Clamp(Settings->UnderwaterVolumeMultiplier, 0.25f, 16.0f) : 4.0f;
+}
+
 float UAcousticAudioSubsystem::GetEmitterVolumeMultiplier()
 {
     const UAcousticAudioSettings* Settings = GetDefault<UAcousticAudioSettings>();
@@ -1440,6 +1670,19 @@ void UAcousticAudioSubsystem::RegisterSpatialAudioComponent(UAudioComponent* Aud
             if (BaseVolumeOverride >= 0.0f)
             {
                 Existing.BaseVolume = BaseVolumeOverride;
+            }
+            if (!AudioComponent->AttenuationSettings && !AudioComponent->bOverrideAttenuation)
+            {
+                AudioComponent->SetAttenuationSettings(GetAcousticAttenuation());
+            }
+            FVector CameraLoc = FVector::ZeroVector;
+            FVector ListenerFwd = FVector::ForwardVector;
+            FVector EffectiveEarLoc = FVector::ZeroVector;
+            AActor* ListenerPawn = nullptr;
+            bool bHeadSubmerged = false;
+            if (ResolveListenerReception(CameraLoc, ListenerFwd, EffectiveEarLoc, ListenerPawn, bHeadSubmerged))
+            {
+                UpdateTrackedAudioComponent(Existing, CameraLoc, EffectiveEarLoc, ListenerPawn, bHeadSubmerged, World->GetTimeSeconds(), 1.0f, true);
             }
             return;
         }
@@ -1703,9 +1946,9 @@ void UAcousticAudioSubsystem::SampleListenerEnvironment(
     TargetEnvironment.bListenerSubmerged = bSubmerged;
     if (bSubmerged)
     {
-        TargetEnvironment.GainHF = 0.14f;
-        TargetEnvironment.DecayTimeSeconds = FMath::Max(TargetEnvironment.DecayTimeSeconds, 2.05f);
-        TargetEnvironment.WetLevel = FMath::Clamp(TargetEnvironment.WetLevel + 0.30f, 0.42f, 0.74f);
+        TargetEnvironment.GainHF = 0.08f;
+        TargetEnvironment.DecayTimeSeconds = FMath::Clamp(TargetEnvironment.DecayTimeSeconds, 1.35f, 2.25f);
+        TargetEnvironment.WetLevel = FMath::Clamp(TargetEnvironment.WetLevel + 0.18f, 0.28f, 0.50f);
     }
     else if (LiquidFraction > 0.05f)
     {
@@ -1889,7 +2132,8 @@ void UAcousticAudioSubsystem::UpdateTrackedAudioComponent(
     const FVector SourceLocation = Comp->GetComponentLocation();
     const float DirectDistanceCm = static_cast<float>(FVector::Dist(SourceLocation, EvalListenerLocation));
     const float CoarseAmplitude = Entry.BaseVolume * ComputeSphericalSpreadingGain(DirectDistanceCm);
-    if (DirectDistanceCm > MaxTraceCm && CoarseAmplitude <= GetMinAudibleAmplitudeThreshold())
+    const float MinThreshold = GetMinAudibleAmplitudeThreshold();
+    if (CoarseAmplitude <= MinThreshold || (DirectDistanceCm > MaxTraceCm && CoarseAmplitude <= MinThreshold * 1.5f))
     {
         Entry.CurrentGain = 0.0f;
         Entry.CurrentCutoffHz = 900.0f;
@@ -1915,8 +2159,11 @@ void UAcousticAudioSubsystem::UpdateTrackedAudioComponent(
     const FAcousticSourcePathResult Path = EvaluateSourceAcousticPath(
         *World, SourceLocation, EvalListenerLocation, CurrentEnvironment, Ignored, Entry.BaseVolume, bHeadSubmerged);
 
+    const float TargetEffectiveGain = Path.bBelowAudibleThreshold
+        ? 0.0f
+        : Path.TransmissionGain * Path.UnderwaterGainMultiplier;
     const float InterpAlpha = bForceImmediate ? 1.0f : FMath::Clamp(DeltaTime * 12.0f, 0.25f, 1.0f);
-    Entry.CurrentGain = FMath::Lerp(Entry.CurrentGain, Path.TransmissionGain, InterpAlpha);
+    Entry.CurrentGain = FMath::Lerp(Entry.CurrentGain, TargetEffectiveGain, InterpAlpha);
     Entry.CurrentCutoffHz = FMath::Lerp(Entry.CurrentCutoffHz, Path.LowPassCutoffHz, InterpAlpha);
     Entry.CurrentReverbSend = FMath::Lerp(Entry.CurrentReverbSend, Path.ReverbSendLevel, InterpAlpha);
 
@@ -1964,6 +2211,7 @@ void UAcousticAudioSubsystem::UpdateTrackedAudioComponent(
                     TWeakObjectPtr<USoundAttenuation> WeakAtten(GetAcousticAttenuation());
                     TWeakObjectPtr<USoundSubmixBase> WeakReverb(ReverbSubmixAsset);
                     const float ReflectionBaseGain = Entry.BaseVolume;
+                    const float UnderwaterReflectionScale = Path.UnderwaterGainMultiplier;
 
                     for (const FEarlyReflectionTap& Tap : Taps)
                     {
@@ -1976,7 +2224,7 @@ void UAcousticAudioSubsystem::UpdateTrackedAudioComponent(
                         World->GetTimerManager().SetTimer(
                             Handle,
                             FTimerDelegate::CreateLambda(
-                                [WeakSub, WeakWorld, WeakSound, WeakAtten, WeakReverb, Tap, SubsystemId, ReflectionBaseGain]()
+                                [WeakSub, WeakWorld, WeakSound, WeakAtten, WeakReverb, Tap, SubsystemId, ReflectionBaseGain, UnderwaterReflectionScale]()
                                 {
                                     if (FAcousticSubsystemReflectionBookkeeping* State = GReflectionBookkeeping.Find(SubsystemId))
                                     {
@@ -1990,7 +2238,7 @@ void UAcousticAudioSubsystem::UpdateTrackedAudioComponent(
                                         return;
                                     }
                                     const float EchoGain = FMath::Clamp(ReflectionBaseGain * Tap.Gain, 0.04f, 0.55f) *
-                                        UAcousticAudioSubsystem::GetGlobalVolumeMultiplier();
+                                        UAcousticAudioSubsystem::GetGlobalVolumeMultiplier() * UnderwaterReflectionScale;
                                     if (UAudioComponent* EchoComp = UGameplayStatics::SpawnSoundAtLocation(
                                         TargetWorld,
                                         SoundObj,

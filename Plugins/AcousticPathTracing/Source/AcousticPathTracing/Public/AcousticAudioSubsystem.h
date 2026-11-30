@@ -171,6 +171,7 @@ public:
      * @param AirLiquidInterfaceCount  Number of air<->liquid boundary crossings.
      * @param OutTransmissionGain      Combined linear amplitude transmission factor [0.04..1].
      * @param OutLowPassCutoffHz       Resulting segment low-pass filter frequency (Hz).
+     * @param SubmergedListenerDepthCm Immersion depth of listener ears underwater in cm (0 when listening in air).
      */
     static void EvaluateSegmentTransmissionPhysics(
         float TotalDistanceCm,
@@ -180,7 +181,8 @@ public:
         float LiquidPathCm,
         int32 AirLiquidInterfaceCount,
         float& OutTransmissionGain,
-        float& OutLowPassCutoffHz);
+        float& OutLowPassCutoffHz,
+        float SubmergedListenerDepthCm = 0.0f);
 
     /**
      * Registers a 3D audio component for immediate frame-zero and continuous acoustic path-tracing updates.
@@ -205,6 +207,10 @@ public:
     /** @return Configured global listener/receiver output multiplier (default 1.0). */
     UFUNCTION(BlueprintPure, Category = "Acoustic Audio")
     static float GetGlobalVolumeMultiplier();
+
+    /** @return Configured underwater propagation playback intensity multiplier (default 4.0). */
+    UFUNCTION(BlueprintPure, Category = "Acoustic Audio")
+    static float GetUnderwaterVolumeMultiplier();
 
     /** @return Configured default emitter-side source volume multiplier (default 4.0). */
     UFUNCTION(BlueprintPure, Category = "Acoustic Audio")
