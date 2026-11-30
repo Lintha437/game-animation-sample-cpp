@@ -13,6 +13,7 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "MoverDataModelTypes.h"
+#include "Traversal/SampleTraversalTypes.h"
 #include "UObject/StructOnScope.h"
 #include "UObject/UnrealType.h"
 #include <limits>
@@ -321,8 +322,8 @@ bool FSampleTraversalCharacterStateTest::RunTest(const FString& Parameters)
         EMoveInputType::DirectionalIntent, FVector::RightVector * 0.5);
     UFunction* ApproachQuery = Mover->FindFunction(TEXT("GetTraversalCheckInputs"));
     const auto* Approach = ApproachQuery ? CastField<FStructProperty>(ApproachQuery->GetReturnProperty()) : nullptr;
-    if (!TestTrue(TEXT("Existing Mover query returns its authored sweep"), Approach &&
-        Approach->Struct->GetFName() == TEXT("S_TraversalCheckInputs")))
+    if (!TestTrue(TEXT("Existing Mover query returns native FSampleTraversalCheckInputs"),
+        Approach && Approach->Struct == FSampleTraversalCheckInputs::StaticStruct()))
     {
         return false;
     }
@@ -346,26 +347,19 @@ bool FSampleTraversalCharacterStateTest::RunTest(const FString& Parameters)
 
         FStructOnScope Args(ApproachQuery);
         Mover->ProcessEvent(ApproachQuery, Args.GetStructMemory());
-        const void* Data = Approach->ContainerPtrToValuePtr<void>(Args.GetStructMemory());
-        const auto CheckNumber = [this, Approach, Data](FName Name, double Expected)
+        const auto* Data = Approach->ContainerPtrToValuePtr<FSampleTraversalCheckInputs>(Args.GetStructMemory());
+        if (TestNotNull(TEXT("Approach query data pointer"), Data))
         {
-            const auto* Field = FindFProperty<FDoubleProperty>(Approach->Struct, Name);
-            TestTrue(Name.ToString(), Field && FMath::IsNearlyEqual(Field->GetPropertyValue_InContainer(Data), Expected));
-        };
-        const auto CheckVector = [this, Approach, Data](FName Name, const FVector& Expected)
-        {
-            const auto* Field = FindFProperty<FStructProperty>(Approach->Struct, Name);
-            TestTrue(Name.ToString(), Field && Field->Struct == TBaseStructure<FVector>::Get() &&
-                Field->ContainerPtrToValuePtr<FVector>(Data)->Equals(Expected));
-        };
-        CheckNumber(TEXT("TraceForwardDistance_2_07F489F3465D510BFC123689985564DC"), bOnGround ? 255.0 : 75.0);
-        CheckNumber(TEXT("TraceRadius_10_FF044CA546FFD12BAA4D4E93460A273A"), 30.0);
-        CheckNumber(TEXT("TraceHalfHeight_12_019A16DE47BB8535C3C0CF8AA6E355EB"), bOnGround ? 60.0 : 86.0);
-        CheckVector(TEXT("TraceForwardDirection_5_84E06003419F502C44036B9424B39047"),
-            bOnGround ? Velocity.GetSafeNormal() : FVector::RightVector);
-        CheckVector(TEXT("TraceOriginOffset_7_2757E2FF43A7611D7F46EE9AAA15F8C0"), FVector::ZeroVector);
-        CheckVector(TEXT("TraceEndOffset_15_35E488F2478DA8D4D7E69FB93494661B"),
-            bOnGround ? FVector::ZeroVector : FVector(0, 0, 50));
+            TestTrue(TEXT("TraceForwardDistance"),
+                FMath::IsNearlyEqual(Data->TraceForwardDistance, bOnGround ? 255.0 : 75.0));
+            TestTrue(TEXT("TraceRadius"), FMath::IsNearlyEqual(Data->TraceRadius, 30.0));
+            TestTrue(TEXT("TraceHalfHeight"), FMath::IsNearlyEqual(Data->TraceHalfHeight, bOnGround ? 60.0 : 86.0));
+            TestTrue(TEXT("TraceForwardDirection"),
+                Data->TraceForwardDirection.Equals(bOnGround ? Velocity.GetSafeNormal() : FVector::RightVector));
+            TestTrue(TEXT("TraceOriginOffset"), Data->TraceOriginOffset.Equals(FVector::ZeroVector));
+            TestTrue(TEXT("TraceEndOffset"),
+                Data->TraceEndOffset.Equals(bOnGround ? FVector::ZeroVector : FVector(0, 0, 50)));
+        }
     }
     return true;
 }
