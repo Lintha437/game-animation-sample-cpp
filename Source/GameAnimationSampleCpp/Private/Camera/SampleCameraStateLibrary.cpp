@@ -8,6 +8,7 @@
 #include "Characters/SampleMoverCharacter.h"
 #include "StructUtils/UserDefinedStruct.h"
 #include "UObject/UnrealType.h"
+#include "Utilities/SamplePropertyAccess.h"
 
 namespace
 {
@@ -21,15 +22,15 @@ namespace
 
     void WriteCameraState(const UScriptStruct& Struct, void* Data, uint8 Mode, uint8 Gait, bool bCrouching)
     {
-        if (const auto* Field = FindFProperty<FByteProperty>(&Struct, TEXT("CameraMode_6_A59B5561435DC3553D7444B49C47015A")))
+        if (const auto* Field = SamplePropertyAccess::FindCachedProperty<FByteProperty>(&Struct, TEXT("CameraMode_6_A59B5561435DC3553D7444B49C47015A")))
         {
             Field->SetPropertyValue_InContainer(Data, Mode);
         }
-        if (const auto* Field = FindFProperty<FByteProperty>(&Struct, TEXT("Gait_23_479D639548BC1B9BF402EEAB5E71E3C3")))
+        if (const auto* Field = SamplePropertyAccess::FindCachedProperty<FByteProperty>(&Struct, TEXT("Gait_23_479D639548BC1B9BF402EEAB5E71E3C3")))
         {
             Field->SetPropertyValue_InContainer(Data, Gait);
         }
-        if (const auto* Field = FindFProperty<FByteProperty>(&Struct, TEXT("Stance_10_65A83BF64BE8EDFA2FA9FC817B1ECD53")))
+        if (const auto* Field = SamplePropertyAccess::FindCachedProperty<FByteProperty>(&Struct, TEXT("Stance_10_65A83BF64BE8EDFA2FA9FC817B1ECD53")))
         {
             Field->SetPropertyValue_InContainer(Data, bCrouching ? 1 : 0);
         }
@@ -44,14 +45,14 @@ namespace
             const auto* Movement = Cmc->GetCharacterMovement();
             WriteCameraState(Struct, Data, Cmc->GetAuthoredCameraModeValue(), Cmc->GetAuthoredGaitValue(),
                 Movement && Movement->IsCrouching());
-            if (const auto* Field = FindFProperty<FByteProperty>(&Struct, TEXT("CameraStyle_9_3AB8E4E240527073591DBC8A5CC26A59")))
+            if (const auto* Field = SamplePropertyAccess::FindCachedProperty<FByteProperty>(&Struct, TEXT("CameraStyle_9_3AB8E4E240527073591DBC8A5CC26A59")))
             {
                 Field->SetPropertyValue_InContainer(Data, Cmc->GetAuthoredCameraStyleValue());
             }
         }
         else if (const auto* Mover = Cast<ASampleMoverCharacter>(Pawn))
         {
-            const auto* Field = FindFProperty<FObjectPropertyBase>(Mover->GetClass(), TEXT("CharacterMover"));
+            const auto* Field = SamplePropertyAccess::FindCachedProperty<FObjectPropertyBase>(Mover->GetClass(), TEXT("CharacterMover"));
             const auto* Movement = Field ? Cast<UCharacterMoverComponent>(Field->GetObjectPropertyValue_InContainer(Mover)) : nullptr;
             if (!IsValid(Movement))
             {
@@ -59,7 +60,7 @@ namespace
             }
             WriteCameraState(Struct, Data, Mover->GetAuthoredCameraModeValue(), Mover->GetAuthoredGaitValue(),
                 Movement->IsCrouching());
-            if (const auto* Mode = FindFProperty<FByteProperty>(&Struct, TEXT("MovementMode_29_9179014C47EBE85BE880F78CB6E2E69D")))
+            if (const auto* Mode = SamplePropertyAccess::FindCachedProperty<FByteProperty>(&Struct, TEXT("MovementMode_29_9179014C47EBE85BE880F78CB6E2E69D")))
             {
                 Mode->SetPropertyValue_InContainer(Data, Mover->ResolveMovementModeValue());
             }
@@ -94,7 +95,7 @@ DEFINE_FUNCTION(USampleCameraStateLibrary::execBuildImportedCameraProperties)
 bool USampleCameraStateLibrary::BuildCameraSelection(const UScriptStruct& Struct,
     const void* CharacterProperties, void* SelectionProperties, int32 CameraStyle)
 {
-    const auto* Style = FindFProperty<FByteProperty>(&Struct,
+    const auto* Style = SamplePropertyAccess::FindCachedProperty<FByteProperty>(&Struct,
         TEXT("CameraStyle_9_3AB8E4E240527073591DBC8A5CC26A59"));
     const UEnum* StyleEnum = Style ? Style->GetIntPropertyEnum() : nullptr;
     if (!IsCameraPropertiesStruct(&Struct) || !CharacterProperties || !SelectionProperties || !StyleEnum)

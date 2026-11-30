@@ -31,12 +31,16 @@ namespace
 
     struct FWorldWaterSnapshot
     {
-        uint64 FrameNumber = MAX_uint64;
+        double LastRefreshTimeSec = -100.0;
+        int32 LastNonDefaultPhysicsVolumeCount = -1;
+        bool bDirty = true;
+        bool bSpawnHookInstalled = false;
         TArray<FCachedWaterRegion> Regions;
     };
 
     FRWLock GWaterCacheLock;
     TMap<uint32, FWorldWaterSnapshot> GWorldWaterCache;
+    bool GWaterWorldCleanupHooked = false;
 
     bool IsPointInsidePolygon2D(const TArray<FVector2D>& Poly, const FVector2D& PointXY)
     {
@@ -63,25 +67,30 @@ namespace
         return bInside;
     }
 
-    void RefreshWorldWaterCacheOnGameThread(const UWorld& World)
+    bool RefreshWorldWaterCacheOnGameThread(const UWorld& World)
     {
         check(IsInGameThread());
         const uint32 WorldId = World.GetUniqueID();
+        const double NowSec = FPlatformTime::Seconds();
+        const int32 PhysicsVolCount = World.GetNonDefaultPhysicsVolumeCount();
 
         {
             FReadScopeLock ReadLock(GWaterCacheLock);
             if (const FWorldWaterSnapshot* Existing = GWorldWaterCache.Find(WorldId))
             {
-                if (Existing->FrameNumber == GFrameCounter)
+                const double IntervalSec = Existing->Regions.IsEmpty() ? 1.5 : 0.35;
+                if (!Existing->bDirty &&
+                    Existing->LastNonDefaultPhysicsVolumeCount == PhysicsVolCount &&
+                    (NowSec - Existing->LastRefreshTimeSec) < IntervalSec)
                 {
-                    return;
+                    return !Existing->Regions.IsEmpty();
                 }
             }
         }
 
         TArray<FCachedWaterRegion> NewRegions;
 
-        if (World.GetNonDefaultPhysicsVolumeCount() > 0)
+        if (PhysicsVolCount > 0)
         {
             for (TActorIterator<APhysicsVolume> It(&World); It; ++It)
             {
@@ -159,9 +168,40 @@ namespace
         }
 
         FWriteScopeLock WriteLock(GWaterCacheLock);
+        if (!GWaterWorldCleanupHooked)
+        {
+            GWaterWorldCleanupHooked = true;
+            FWorldDelegates::OnWorldCleanup.AddLambda([](UWorld* CleanedWorld, bool, bool)
+            {
+                if (CleanedWorld)
+                {
+                    FWriteScopeLock CleanupLock(GWaterCacheLock);
+                    GWorldWaterCache.Remove(CleanedWorld->GetUniqueID());
+                }
+            });
+        }
         FWorldWaterSnapshot& Entry = GWorldWaterCache.FindOrAdd(WorldId);
-        Entry.FrameNumber = GFrameCounter;
+        if (!Entry.bSpawnHookInstalled)
+        {
+            Entry.bSpawnHookInstalled = true;
+            const_cast<UWorld&>(World).AddOnActorSpawnedHandler(
+                FOnActorSpawned::FDelegate::CreateLambda([WorldId](AActor* Spawned)
+                {
+                    if (Spawned && (Spawned->IsA<AWaterBody>() || Spawned->IsA<APhysicsVolume>()))
+                    {
+                        FWriteScopeLock DirtyLock(GWaterCacheLock);
+                        if (FWorldWaterSnapshot* Found = GWorldWaterCache.Find(WorldId))
+                        {
+                            Found->bDirty = true;
+                        }
+                    }
+                }));
+        }
+        Entry.LastRefreshTimeSec = NowSec;
+        Entry.LastNonDefaultPhysicsVolumeCount = PhysicsVolCount;
+        Entry.bDirty = false;
         Entry.Regions = MoveTemp(NewRegions);
+        return !Entry.Regions.IsEmpty();
     }
 
     FVector ResolveActorHeadPointSafe(const AActor& Actor)
@@ -194,9 +234,12 @@ bool SampleWaterPhysics::EvaluatePointInWater(
     float& OutImmersionDepthCm,
     bool& OutFromWaterBody)
 {
-    if (IsInGameThread())
+    if (IsInGameThread() && !RefreshWorldWaterCacheOnGameThread(World))
     {
-        RefreshWorldWaterCacheOnGameThread(World);
+        OutWaterSurfaceZ = 0.0f;
+        OutImmersionDepthCm = 0.0f;
+        OutFromWaterBody = false;
+        return false;
     }
 
     bool bFound = false;
@@ -246,6 +289,10 @@ bool SampleWaterPhysics::QueryActorWaterSubmersion(
     OutState = FSampleWaterSubmersionState();
     const UWorld* World = Actor.GetWorld();
     if (!World)
+    {
+        return false;
+    }
+    if (IsInGameThread() && !RefreshWorldWaterCacheOnGameThread(*World))
     {
         return false;
     }

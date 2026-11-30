@@ -60,7 +60,7 @@ namespace
 
     int64 ReadEnumValue(const UObject& Owner, FName Name, int64 DefaultValue)
     {
-        const FProperty* Property = Owner.GetClass()->FindPropertyByName(Name);
+        const FProperty* Property = SamplePropertyAccess::FindCachedProperty(Owner.GetClass(), Name);
         return Property ? SamplePropertyAccess::ReadEnum(*Property, Property->ContainerPtrToValuePtr<void>(&Owner)) : DefaultValue;
     }
 
@@ -195,7 +195,8 @@ void ASampleCmcCharacter::GatherCurrentMovement()
 
 void ASampleCmcCharacter::UpdateSimulatedGroundTransition(FVector OldVelocity)
 {
-    const auto* Previous = FindFProperty<FBoolProperty>(GetClass(), TEXT("WasMovingOnGroundLastFrame_Simulated"));
+    const auto* Previous = SamplePropertyAccess::FindCachedProperty<FBoolProperty>(
+        GetClass(), TEXT("WasMovingOnGroundLastFrame_Simulated"));
     if (!Previous)
     {
         return;
@@ -233,7 +234,7 @@ void ASampleCmcCharacter::UpdateSimulatedGroundTransition(FVector OldVelocity)
 
 void ASampleCmcCharacter::RecordLandingVelocity(FVector LandVelocity)
 {
-    const auto* Velocity = FindFProperty<FStructProperty>(GetClass(), TEXT("LandVelocity"));
+    const auto* Velocity = SamplePropertyAccess::FindCachedProperty<FStructProperty>(GetClass(), TEXT("LandVelocity"));
     if (Velocity && Velocity->Struct == TBaseStructure<FVector>::Get())
     {
         *Velocity->ContainerPtrToValuePtr<FVector>(this) = LandVelocity;
@@ -242,7 +243,7 @@ void ASampleCmcCharacter::RecordLandingVelocity(FVector LandVelocity)
 
 void ASampleCmcCharacter::StartLandingWindow()
 {
-    if (const auto* JustLanded = FindFProperty<FBoolProperty>(GetClass(), JustLandedName))
+    if (const auto* JustLanded = SamplePropertyAccess::FindCachedProperty<FBoolProperty>(GetClass(), JustLandedName))
     {
         JustLanded->SetPropertyValue_InContainer(this, true);
         UKismetSystemLibrary::RetriggerableDelay(this, 0.3f, FLatentActionInfo(
@@ -262,7 +263,7 @@ double ASampleCmcCharacter::CalculateLandingFoleyVolume(double LandingVelocityZ)
 
 void ASampleCmcCharacter::ClearLandingWindow()
 {
-    if (const auto* JustLanded = FindFProperty<FBoolProperty>(GetClass(), JustLandedName))
+    if (const auto* JustLanded = SamplePropertyAccess::FindCachedProperty<FBoolProperty>(GetClass(), JustLandedName))
     {
         JustLanded->SetPropertyValue_InContainer(this, false);
     }
@@ -375,7 +376,7 @@ void ASampleCmcCharacter::EndCmcRagdoll()
 
 void ASampleCmcCharacter::SetCmcRagdollFlag(bool bActive)
 {
-    if (const auto* Rag = FindFProperty<FBoolProperty>(GetClass(), TEXT("IsRagdolling")))
+    if (const auto* Rag = SamplePropertyAccess::FindCachedProperty<FBoolProperty>(GetClass(), TEXT("IsRagdolling")))
     {
         Rag->SetPropertyValue_InContainer(this, bActive);
     }
@@ -547,7 +548,7 @@ FSampleCmcInputIntent ASampleCmcCharacter::ReadInputIntentSnapshot() const
 
 bool ASampleCmcCharacter::WriteInputIntentSnapshot(const FSampleCmcInputIntent& Intent)
 {
-    const FStructProperty* InputState = FindFProperty<FStructProperty>(GetClass(), InputStateName);
+    const FStructProperty* InputState = SamplePropertyAccess::FindCachedProperty<FStructProperty>(GetClass(), InputStateName);
     if (!InputState)
     {
         return false;
@@ -555,7 +556,7 @@ bool ASampleCmcCharacter::WriteInputIntentSnapshot(const FSampleCmcInputIntent& 
     const FBoolProperty* Fields[UE_ARRAY_COUNT(InputIntentFields)];
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(InputIntentFields); ++Index)
     {
-        Fields[Index] = FindFProperty<FBoolProperty>(InputState->Struct, InputIntentFields[Index].Name);
+        Fields[Index] = SamplePropertyAccess::FindCachedProperty<FBoolProperty>(InputState->Struct, InputIntentFields[Index].Name);
         if (!Fields[Index])
         {
             return false;
@@ -602,7 +603,7 @@ int64 ASampleCmcCharacter::SelectGait() const
     static const FName ThresholdName(TEXT("AnalogWalk/RunThreshold"));
     const int64 StickMode = ReadEnumValue(*this, StickModeName, 2);
     const UEnhancedInputComponent* Input = Cast<UEnhancedInputComponent>(InputComponent);
-    const FNumericProperty* ThresholdProperty = FindFProperty<FNumericProperty>(GetClass(), ThresholdName);
+    const FNumericProperty* ThresholdProperty = SamplePropertyAccess::FindCachedProperty<FNumericProperty>(GetClass(), ThresholdName);
     const double Threshold = ThresholdProperty && ThresholdProperty->IsFloatingPoint()
         ? ThresholdProperty->GetFloatingPointPropertyValue(ThresholdProperty->ContainerPtrToValuePtr<void>(this))
         : 0.5;
@@ -610,17 +611,24 @@ int64 ASampleCmcCharacter::SelectGait() const
         GetActionMagnitude(Input, CameraRelativeMoveAction.Get()) >= Threshold ||
         GetActionMagnitude(Input, WorldRelativeMoveAction.Get()) >= Threshold;
 
-    if (CanSprint())
+    const FStructProperty* InputState = SamplePropertyAccess::FindStructProperty(*this, InputStateName);
+    if (SamplePropertyAccess::ReadStructBool(InputState, *this, SprintIntent))
     {
-        return bFullInput ? SprintGait : RunGait;
+        const UCharacterMovementComponent* Movement = GetCharacterMovement();
+        const bool bSprintValid = Movement->bOrientRotationToMovement ||
+            FMath::Abs((GetActorRotation() - (IsLocallyControlled() ? GetPendingMovementInputVector() : Movement->GetCurrentAcceleration()).Rotation()).GetNormalized().Yaw) < 50.0;
+        if (bSprintValid)
+        {
+            return bFullInput ? SprintGait : RunGait;
+        }
     }
-    return ReadInputIntent(*this, WalkIntent) || !bFullInput ? WalkGait : RunGait;
+    return SamplePropertyAccess::ReadStructBool(InputState, *this, WalkIntent) || !bFullInput ? WalkGait : RunGait;
 }
 
 void ASampleCmcCharacter::UpdateMovementBeforeSimulation()
 {
     UCharacterMovementComponent* Movement = GetCharacterMovement();
-    const bool bHasOwnInput = UKismetMathLibrary::NotEqual_VectorVector(GetPendingMovementInputVector(), FVector::ZeroVector);
+    const bool bHasOwnInput = !GetPendingMovementInputVector().IsNearlyZero();
     FVector PushDir = FVector::ZeroVector;
     const bool bPassivePush = !bHasOwnInput && PawnPushComponent && PawnPushComponent->IsBeingPushed(PushDir)
         && (Movement->IsMovingOnGround() || Movement->IsFalling());
@@ -629,12 +637,46 @@ void ASampleCmcCharacter::UpdateMovementBeforeSimulation()
         PawnPushComponent->SetPassivePushInputActive(bPassivePush);
     }
 
-    WriteGait(*this, bPassivePush ? WalkGait : SelectGait());
-    Movement->MaxAcceleration = CalculateMaxAcceleration();
-    Movement->BrakingDecelerationWalking = CalculateBrakingDeceleration();
-    Movement->GroundFriction = CalculateGroundFriction();
-    Movement->MaxWalkSpeed = CalculateMaxSpeed();
-    Movement->MaxWalkSpeedCrouched = CalculateMaxCrouchSpeed();
+    const int64 SelectedGait = bPassivePush ? WalkGait : SelectGait();
+    WriteGait(*this, SelectedGait);
+
+    const double PlanarSpeed = Movement->Velocity.Size2D();
+    double Accel = SelectedGait == SprintGait
+        ? FMath::GetMappedRangeValueClamped(FVector2D(300.0, 700.0), FVector2D(800.0, 300.0), PlanarSpeed)
+        : 800.0;
+    if (PawnPushComponent && PawnPushComponent->IsActivelyPushingPawn())
+    {
+        Accel = FMath::Min(Accel, static_cast<double>(PawnPushComponent->GetPushingAccelerationCap()));
+    }
+    Movement->MaxAcceleration = Accel;
+    Movement->BrakingDecelerationWalking = (bHasOwnInput || bPassivePush) ? 500.0 : 2000.0;
+    Movement->GroundFriction = SelectedGait == SprintGait
+        ? FMath::GetMappedRangeValueClamped(FVector2D(0.0, 500.0), FVector2D(5.0, 3.0), PlanarSpeed)
+        : 5.0;
+
+    static const FName WalkSpeeds(TEXT("WalkSpeeds"));
+    static const FName RunSpeeds(TEXT("RunSpeeds"));
+    static const FName SprintSpeeds(TEXT("SprintSpeeds"));
+    const FName SelectedSpeedsName = SelectedGait == WalkGait ? WalkSpeeds : (SelectedGait == SprintGait ? SprintSpeeds : RunSpeeds);
+    double SpeedLimit = CalculateDirectionalSpeed(SelectedSpeedsName, Movement->MaxWalkSpeed, Movement->bUseControllerDesiredRotation);
+    double CrouchSpeedLimit = CalculateDirectionalSpeed(TEXT("CrouchSpeeds"), Movement->MaxWalkSpeedCrouched, !Movement->bOrientRotationToMovement);
+    if (PawnPushComponent)
+    {
+        if (PawnPushComponent->IsActivelyPushingPawn())
+        {
+            const double Cap = static_cast<double>(PawnPushComponent->GetPushingSpeedCap());
+            SpeedLimit = FMath::Min(SpeedLimit, Cap);
+            CrouchSpeedLimit = FMath::Min(CrouchSpeedLimit, Cap);
+        }
+        else if (bPassivePush)
+        {
+            const double Cap = static_cast<double>(PawnPushComponent->MaxPushSpeed);
+            SpeedLimit = FMath::Min(SpeedLimit, Cap);
+            CrouchSpeedLimit = FMath::Min(CrouchSpeedLimit, Cap);
+        }
+    }
+    Movement->MaxWalkSpeed = SpeedLimit;
+    Movement->MaxWalkSpeedCrouched = CrouchSpeedLimit;
 
     if (bPassivePush)
     {
@@ -644,8 +686,15 @@ void ASampleCmcCharacter::UpdateMovementBeforeSimulation()
     FSampleWaterSubmersionState WaterState;
     const bool bDeepInWater = SampleWaterPhysics::QueryActorWaterSubmersion(*this, WaterState) &&
         WaterState.ImmersionDepthCm >= 2.0f;
-    const bool bJumpHeld = SampleWaterPhysics::IsJumpInputHeld(*this, CmcJumpAction);
 
+    // Avoid costly dry-land capsule floor sweeps unless submerged or exiting swimming mode.
+    if (!bDeepInWater && Movement->MovementMode != MOVE_Swimming)
+    {
+        Movement->GravityScale = 1.0f;
+        return;
+    }
+
+    const bool bJumpHeld = SampleWaterPhysics::IsJumpInputHeld(*this, CmcJumpAction);
     FFindFloorResult FloorResult;
     Movement->FindFloor(GetActorLocation(), FloorResult, true);
     const bool bOnFloor = FloorResult.IsWalkableFloor() && FloorResult.GetDistanceToFloor() <= 8.0f;
@@ -688,7 +737,7 @@ void ASampleCmcCharacter::UpdateMovementBeforeSimulation()
 
 double ASampleCmcCharacter::CalculateBrakingDeceleration() const
 {
-    const bool bHasInput = UKismetMathLibrary::NotEqual_VectorVector(GetPendingMovementInputVector(), FVector::ZeroVector)
+    const bool bHasInput = !GetPendingMovementInputVector().IsNearlyZero()
         || (PawnPushComponent && PawnPushComponent->IsPassivePushInputActive());
     return bHasInput ? 500.0 : 2000.0;
 }
@@ -717,9 +766,11 @@ bool ASampleCmcCharacter::CanSprint() const
 
 void ASampleCmcCharacter::UpdateRotation_PreCMC()
 {
-    const bool bUseControllerRotation = ReadInputIntent(*this, StrafeIntent) || ReadInputIntent(*this, AimIntent);
+    const FStructProperty* InputState = SamplePropertyAccess::FindStructProperty(*this, InputStateName);
+    const bool bUseControllerRotation = SamplePropertyAccess::ReadStructBool(InputState, *this, StrafeIntent) ||
+        SamplePropertyAccess::ReadStructBool(InputState, *this, AimIntent);
     UCharacterMovementComponent* Movement = GetCharacterMovement();
-    const bool bHasOwnInput = UKismetMathLibrary::NotEqual_VectorVector(GetPendingMovementInputVector(), FVector::ZeroVector);
+    const bool bHasOwnInput = !GetPendingMovementInputVector().IsNearlyZero();
     FVector PushDir = FVector::ZeroVector;
     const bool bPassivePush = !bHasOwnInput && PawnPushComponent && PawnPushComponent->IsBeingPushed(PushDir);
     Movement->bUseControllerDesiredRotation = bUseControllerRotation;
@@ -792,7 +843,7 @@ double ASampleCmcCharacter::CalculateMaxCrouchSpeed() const
 
 double ASampleCmcCharacter::CalculateDirectionalSpeed(FName SpeedsName, double Fallback, bool bUseStrafeCurve) const
 {
-    const FStructProperty* SpeedsProperty = FindFProperty<FStructProperty>(GetClass(), SpeedsName);
+    const FStructProperty* SpeedsProperty = SamplePropertyAccess::FindCachedProperty<FStructProperty>(GetClass(), SpeedsName);
     if (!SpeedsProperty || SpeedsProperty->Struct != TBaseStructure<FVector>::Get())
     {
         return Fallback;
@@ -805,7 +856,7 @@ double ASampleCmcCharacter::CalculateDirectionalSpeed(FName SpeedsName, double F
     }
 
     static const FName StrafeCurveName(TEXT("StrafeSpeedMapCurve"));
-    const FObjectPropertyBase* CurveProperty = FindFProperty<FObjectPropertyBase>(GetClass(), StrafeCurveName);
+    const FObjectPropertyBase* CurveProperty = SamplePropertyAccess::FindCachedProperty<FObjectPropertyBase>(GetClass(), StrafeCurveName);
     const UCurveFloat* Curve = CurveProperty
         ? Cast<UCurveFloat>(CurveProperty->GetObjectPropertyValue_InContainer(this))
         : nullptr;

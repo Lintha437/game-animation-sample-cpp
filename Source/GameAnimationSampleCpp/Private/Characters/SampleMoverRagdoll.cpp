@@ -138,10 +138,14 @@ void ASampleMoverCharacter::InitializeRagdollRuntime()
 void ASampleMoverCharacter::UpdateRagdollRuntime()
 {
     UpdateMoverRuntime();
-    if (const auto* Debug = FindFProperty<FIntProperty>(GetClass(), TEXT("DebugState")))
+    static IConsoleVariable* RagdollDrawDebugVar = nullptr;
+    if (!RagdollDrawDebugVar)
     {
-        Debug->SetPropertyValue_InContainer(this,
-            UKismetSystemLibrary::GetConsoleVariableIntValue(TEXT("DDCVar.CharacterPhysics.DrawDebug")));
+        RagdollDrawDebugVar = IConsoleManager::Get().FindConsoleVariable(TEXT("DDCVar.CharacterPhysics.DrawDebug"));
+    }
+    if (const auto* Debug = SamplePropertyAccess::FindCachedProperty<FIntProperty>(GetClass(), TEXT("DebugState")))
+    {
+        Debug->SetPropertyValue_InContainer(this, RagdollDrawDebugVar ? RagdollDrawDebugVar->GetInt() : 0);
     }
     if (bLocallyRagdollActive ||
         ResolveMovementModeValue() == static_cast<uint8>(SampleMoverInternal::EAuthoredMovementMode::Ragdoll))

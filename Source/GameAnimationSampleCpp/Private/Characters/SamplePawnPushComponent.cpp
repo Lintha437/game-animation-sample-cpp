@@ -15,6 +15,65 @@ namespace
 {
     const FName RagdollModeName(TEXT("Ragdoll"));
     const FName TraversingModeName(TEXT("Traversing"));
+
+    struct FWorldPawnCacheEntry
+    {
+        double LastRefreshTimeSec = -100.0;
+        bool bDirty = true;
+        bool bHooksInstalled = false;
+        TArray<TWeakObjectPtr<APawn>> Pawns;
+    };
+
+    TMap<uint32, FWorldPawnCacheEntry> GWorldPawnCache;
+    bool GPawnWorldCleanupHooked = false;
+
+    const TArray<TWeakObjectPtr<APawn>>& GetWorldPawnsCached(UWorld& World)
+    {
+        const uint32 WorldId = World.GetUniqueID();
+        const double NowSec = FPlatformTime::Seconds();
+        FWorldPawnCacheEntry& Entry = GWorldPawnCache.FindOrAdd(WorldId);
+
+        if (!GPawnWorldCleanupHooked)
+        {
+            GPawnWorldCleanupHooked = true;
+            FWorldDelegates::OnWorldCleanup.AddLambda([](UWorld* CleanedWorld, bool, bool)
+            {
+                if (CleanedWorld)
+                {
+                    GWorldPawnCache.Remove(CleanedWorld->GetUniqueID());
+                }
+            });
+        }
+        if (!Entry.bHooksInstalled)
+        {
+            Entry.bHooksInstalled = true;
+            World.AddOnActorSpawnedHandler(FOnActorSpawned::FDelegate::CreateLambda([WorldId](AActor* Spawned)
+            {
+                if (Spawned && Spawned->IsA<APawn>())
+                {
+                    if (FWorldPawnCacheEntry* Found = GWorldPawnCache.Find(WorldId))
+                    {
+                        Found->bDirty = true;
+                    }
+                }
+            }));
+        }
+
+        if (Entry.bDirty || (NowSec - Entry.LastRefreshTimeSec) >= 0.5)
+        {
+            Entry.Pawns.Reset();
+            for (APawn* Pawn : TActorRange<APawn>(&World))
+            {
+                if (IsValid(Pawn))
+                {
+                    Entry.Pawns.Add(Pawn);
+                }
+            }
+            Entry.LastRefreshTimeSec = NowSec;
+            Entry.bDirty = false;
+        }
+        return Entry.Pawns;
+    }
 }
 
 USamplePawnPushComponent::USamplePawnPushComponent()
@@ -23,6 +82,30 @@ USamplePawnPushComponent::USamplePawnPushComponent()
     PrimaryComponentTick.bStartWithTickEnabled = true;
     PrimaryComponentTick.TickGroup = TG_PrePhysics;
     SetIsReplicatedByDefault(true);
+}
+
+void USamplePawnPushComponent::BeginPlay()
+{
+    Super::BeginPlay();
+    RefreshOwnerCache();
+}
+
+void USamplePawnPushComponent::RefreshOwnerCache() const
+{
+    APawn* OwnerPawn = Cast<APawn>(GetOwner());
+    CachedOwnerPawn = OwnerPawn;
+    if (!OwnerPawn)
+    {
+        CachedCapsule.Reset();
+        CachedCmc.Reset();
+        CachedMover.Reset();
+        bOwnerCacheInitialized = true;
+        return;
+    }
+    CachedCapsule = Cast<UCapsuleComponent>(OwnerPawn->GetRootComponent());
+    CachedCmc = OwnerPawn->FindComponentByClass<UCharacterMovementComponent>();
+    CachedMover = OwnerPawn->FindComponentByClass<UCharacterMoverComponent>();
+    bOwnerCacheInitialized = true;
 }
 
 void USamplePawnPushComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -36,7 +119,7 @@ void USamplePawnPushComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
 {
     Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
-    APawn* OwnerPawn = Cast<APawn>(GetOwner());
+    APawn* OwnerPawn = bOwnerCacheInitialized ? CachedOwnerPawn.Get() : Cast<APawn>(GetOwner());
     if (!OwnerPawn || DeltaTime <= SMALL_NUMBER)
     {
         return;
@@ -44,6 +127,18 @@ void USamplePawnPushComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
 
     const bool bAuthority = OwnerPawn->HasAuthority();
     if (!bAuthority && !OwnerPawn->IsLocallyControlled())
+    {
+        return;
+    }
+
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return;
+    }
+    const TArray<TWeakObjectPtr<APawn>>& CachedPawns = GetWorldPawnsCached(*World);
+    if (CachedPawns.Num() <= 1 && !bActivelyPushing && !ReplicatedPushMotion.bReceivingPush &&
+        (World->GetTimeSeconds() - LastIncomingPushTime) > static_cast<double>(PushMotionHoldSeconds))
     {
         return;
     }
@@ -62,7 +157,11 @@ void USamplePawnPushComponent::EvaluatePawnPush(float DeltaTime, bool bApplyToNe
     ActivePusherMaxSpeed = FLT_MAX;
     ActivePusherAcceleration = FLT_MAX;
 
-    APawn* OwnerPawn = Cast<APawn>(GetOwner());
+    if (!bOwnerCacheInitialized || CachedOwnerPawn.Get() != GetOwner())
+    {
+        RefreshOwnerCache();
+    }
+    APawn* OwnerPawn = CachedOwnerPawn.Get();
     UWorld* World = GetWorld();
     const UCapsuleComponent* OwnerCapsule = nullptr;
     if (!OwnerPawn || !World)
@@ -70,7 +169,7 @@ void USamplePawnPushComponent::EvaluatePawnPush(float DeltaTime, bool bApplyToNe
         return;
     }
     const double WorldTime = World->GetTimeSeconds();
-    if (!IsPawnEligibleForPush(*OwnerPawn, OwnerCapsule))
+    if (!IsPawnEligibleForPush(*OwnerPawn, OwnerCapsule, this))
     {
         if (bApplyToNeighbors)
         {
@@ -82,22 +181,39 @@ void USamplePawnPushComponent::EvaluatePawnPush(float DeltaTime, bool bApplyToNe
     const FVector OwnerLoc = OwnerCapsule->GetComponentLocation();
     const float OwnerRadius = OwnerCapsule->GetScaledCapsuleRadius();
     const float OwnerHalfHeight = OwnerCapsule->GetScaledCapsuleHalfHeight();
-    const FVector OwnerVel2D = ResolvePawnVelocity2D(*OwnerPawn);
-    const FVector OwnerIntent2D = ResolvePawnInputDirection2D(*OwnerPawn);
+    const FVector OwnerVel2D = ResolvePawnVelocity2D(*OwnerPawn, this);
+    const FVector OwnerIntent2D = ResolvePawnInputDirection2D(*OwnerPawn, this);
     const double MaxRangeSq = FMath::Square(static_cast<double>(OwnerRadius + MaxNeighborRadius + ContactSkin));
+    const double CoarseMaxZDelta = static_cast<double>(OwnerHalfHeight) + 150.0;
 
     int32 BlockingNeighborCount = 0;
     bool bAnyCounterPush = false;
 
-    for (APawn* OtherPawn : TActorRange<APawn>(World))
+    const TArray<TWeakObjectPtr<APawn>>& WorldPawns = GetWorldPawnsCached(*World);
+    for (const TWeakObjectPtr<APawn>& PawnPtr : WorldPawns)
     {
+        APawn* OtherPawn = PawnPtr.Get();
         if (!IsValid(OtherPawn) || OtherPawn == OwnerPawn)
         {
             continue;
         }
 
+        // Broadphase distance check on root location before scanning components or checking ignore arrays.
+        const FVector OtherApproxLoc = OtherPawn->GetActorLocation();
+        if (FVector::DistSquared2D(OwnerLoc, OtherApproxLoc) > MaxRangeSq ||
+            FMath::Abs(OtherApproxLoc.Z - OwnerLoc.Z) > CoarseMaxZDelta)
+        {
+            continue;
+        }
+
+        USamplePawnPushComponent* OtherPush = OtherPawn->FindComponentByClass<USamplePawnPushComponent>();
+        if (OtherPush && (!OtherPush->bOwnerCacheInitialized || OtherPush->CachedOwnerPawn.Get() != OtherPawn))
+        {
+            OtherPush->RefreshOwnerCache();
+        }
+
         const UCapsuleComponent* OtherCapsule = nullptr;
-        if (!IsPawnEligibleForPush(*OtherPawn, OtherCapsule) ||
+        if (!IsPawnEligibleForPush(*OtherPawn, OtherCapsule, OtherPush) ||
             ArePawnsIgnoringEachOther(*OwnerPawn, *OwnerCapsule, *OtherPawn, *OtherCapsule))
         {
             continue;
@@ -142,7 +258,7 @@ void USamplePawnPushComponent::EvaluatePawnPush(float DeltaTime, bool bApplyToNe
         if (IntentDot > 0.15 || (OwnerIntent2D.IsNearlyZero() && VelToward > 25.0 && DistXY <= TouchDist + 2.0))
         {
             ++BlockingNeighborCount;
-            const FVector OtherIntent2D = ResolvePawnInputDirection2D(*OtherPawn);
+            const FVector OtherIntent2D = ResolvePawnInputDirection2D(*OtherPawn, OtherPush);
             if (!OtherIntent2D.IsNearlyZero() && FVector::DotProduct(OtherIntent2D, -PushDir) > 0.25)
             {
                 bAnyCounterPush = true;
@@ -156,8 +272,8 @@ void USamplePawnPushComponent::EvaluatePawnPush(float DeltaTime, bool bApplyToNe
 
         if (bApplyToNeighbors && DesiredPushSpeed > 10.0)
         {
-            ApplyHorizontalPushVelocity(*OtherPawn, PushDir, DesiredPushSpeed);
-            if (auto* OtherPush = OtherPawn->FindComponentByClass<USamplePawnPushComponent>())
+            ApplyHorizontalPushVelocity(*OtherPawn, PushDir, DesiredPushSpeed, OtherPush);
+            if (OtherPush)
             {
                 OtherPush->NotifyIncomingPush(PushDir, WorldTime);
             }
@@ -242,9 +358,10 @@ bool USamplePawnPushComponent::IsBeingPushed(FVector& OutPushDirection) const
     return false;
 }
 
-bool USamplePawnPushComponent::IsPawnEligibleForPush(const APawn& Candidate, const UCapsuleComponent*& OutCapsule) const
+bool USamplePawnPushComponent::IsPawnEligibleForPush(const APawn& Candidate, const UCapsuleComponent*& OutCapsule,
+    const USamplePawnPushComponent* CandidatePush)
 {
-    OutCapsule = Cast<UCapsuleComponent>(Candidate.GetRootComponent());
+    OutCapsule = CandidatePush ? CandidatePush->CachedCapsule.Get() : Cast<UCapsuleComponent>(Candidate.GetRootComponent());
     if (!OutCapsule || OutCapsule->GetCollisionEnabled() == ECollisionEnabled::NoCollision ||
         OutCapsule->GetCollisionResponseToChannel(ECC_Pawn) != ECR_Block)
     {
@@ -252,7 +369,7 @@ bool USamplePawnPushComponent::IsPawnEligibleForPush(const APawn& Candidate, con
         return false;
     }
 
-    if (const auto* Mover = Candidate.FindComponentByClass<UCharacterMoverComponent>())
+    if (const auto* Mover = CandidatePush ? CandidatePush->CachedMover.Get() : Candidate.FindComponentByClass<UCharacterMoverComponent>())
     {
         const FName Mode = Mover->GetMovementModeName();
         if (Mode == RagdollModeName || Mode == TraversingModeName)
@@ -260,7 +377,7 @@ bool USamplePawnPushComponent::IsPawnEligibleForPush(const APawn& Candidate, con
             return false;
         }
     }
-    if (const auto* Cmc = Candidate.FindComponentByClass<UCharacterMovementComponent>())
+    if (const auto* Cmc = CandidatePush ? CandidatePush->CachedCmc.Get() : Candidate.FindComponentByClass<UCharacterMovementComponent>())
     {
         if (Cmc->MovementMode == MOVE_None)
         {
@@ -279,10 +396,10 @@ bool USamplePawnPushComponent::ArePawnsIgnoringEachOther(const APawn& A, const U
         CapsuleB.GetMoveIgnoreComponents().Contains(&CapsuleA);
 }
 
-FVector USamplePawnPushComponent::ResolvePawnVelocity2D(const APawn& Pawn)
+FVector USamplePawnPushComponent::ResolvePawnVelocity2D(const APawn& Pawn, const USamplePawnPushComponent* PushComp)
 {
     FVector Vel = Pawn.GetVelocity();
-    if (const auto* Mover = Pawn.FindComponentByClass<UCharacterMoverComponent>())
+    if (const auto* Mover = PushComp ? PushComp->CachedMover.Get() : Pawn.FindComponentByClass<UCharacterMoverComponent>())
     {
         Vel = Mover->GetVelocity();
     }
@@ -290,10 +407,10 @@ FVector USamplePawnPushComponent::ResolvePawnVelocity2D(const APawn& Pawn)
     return Vel;
 }
 
-FVector USamplePawnPushComponent::ResolvePawnInputDirection2D(const APawn& Pawn)
+FVector USamplePawnPushComponent::ResolvePawnInputDirection2D(const APawn& Pawn, const USamplePawnPushComponent* PushComp)
 {
-    if (const auto* PushComp = Pawn.FindComponentByClass<USamplePawnPushComponent>();
-        PushComp && PushComp->IsPassivePushInputActive())
+    const USamplePawnPushComponent* ResolvedPush = PushComp ? PushComp : Pawn.FindComponentByClass<USamplePawnPushComponent>();
+    if (ResolvedPush && ResolvedPush->IsPassivePushInputActive())
     {
         return FVector::ZeroVector;
     }
@@ -305,7 +422,7 @@ FVector USamplePawnPushComponent::ResolvePawnInputDirection2D(const APawn& Pawn)
         return Pending.GetSafeNormal();
     }
 
-    if (const auto* Cmc = Pawn.FindComponentByClass<UCharacterMovementComponent>())
+    if (const auto* Cmc = PushComp ? PushComp->CachedCmc.Get() : Pawn.FindComponentByClass<UCharacterMovementComponent>())
     {
         FVector Accel = Cmc->GetCurrentAcceleration();
         Accel.Z = 0.0;
@@ -314,7 +431,7 @@ FVector USamplePawnPushComponent::ResolvePawnInputDirection2D(const APawn& Pawn)
             return Accel.GetSafeNormal();
         }
     }
-    if (const auto* Mover = Pawn.FindComponentByClass<UCharacterMoverComponent>())
+    if (const auto* Mover = PushComp ? PushComp->CachedMover.Get() : Pawn.FindComponentByClass<UCharacterMoverComponent>())
     {
         if (const auto* Defaults = Mover->GetLastInputCmd().InputCollection.FindDataByType<FCharacterDefaultInputs>())
         {
@@ -331,9 +448,10 @@ FVector USamplePawnPushComponent::ResolvePawnInputDirection2D(const APawn& Pawn)
     return LastInput.GetSafeNormal();
 }
 
-void USamplePawnPushComponent::ApplyHorizontalPushVelocity(APawn& Target, const FVector& PushDirection, double DesiredSpeed)
+void USamplePawnPushComponent::ApplyHorizontalPushVelocity(APawn& Target, const FVector& PushDirection, double DesiredSpeed,
+    USamplePawnPushComponent* TargetPush)
 {
-    if (auto* Mover = Target.FindComponentByClass<UCharacterMoverComponent>())
+    if (auto* Mover = TargetPush ? TargetPush->CachedMover.Get() : Target.FindComponentByClass<UCharacterMoverComponent>())
     {
         FVector CurVel = Mover->GetVelocity();
         CurVel.Z = 0.0;
@@ -350,7 +468,7 @@ void USamplePawnPushComponent::ApplyHorizontalPushVelocity(APawn& Target, const 
         return;
     }
 
-    if (auto* Cmc = Target.FindComponentByClass<UCharacterMovementComponent>())
+    if (auto* Cmc = TargetPush ? TargetPush->CachedCmc.Get() : Target.FindComponentByClass<UCharacterMovementComponent>())
     {
         if (!Cmc->IsMovingOnGround() && !Cmc->IsFalling())
         {
