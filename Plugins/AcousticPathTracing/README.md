@@ -9,11 +9,14 @@ It has zero dependencies on any specific host project or game module. Every proj
 ## Features
 
 - **Client-Only Execution**: `UAcousticAudioSubsystem` initializes only on game and PIE worlds with an active local listener (`IsRunningDedicatedServer() == false`), skipping dedicated server ticks and traces automatically.
-- **Physical Spatial Attenuation & HRTF**: Configures `USoundAttenuation` (`Inverse` physical `1/r` distance rolloff without hard distance cutoffs, HRTF binaural spatialization, linear air-absorption low-pass filtering, native `ECC_Visibility` occlusion, listener focus attenuation, and optional submix sends).
+- **Physical Spatial Attenuation & HRTF**: Configures `USoundAttenuation` (`Inverse` physical `1/r` distance rolloff without hard distance cutoffs, HRTF binaural spatialization, ISO 9613-1 aligned air-absorption LPF `20000 -> 4330 Hz` over `300 -> 10000 cm`, listener focus attenuation, and optional submix sends; native coarse `bEnableOcclusion` is disabled so `UAcousticAudioSubsystem` acts as the single authoritative multi-medium solver).
 - **Spherical Listener Environment Probes & Pawn-Head Reception**: Traces amortized Fibonacci-sphere probe rays (`26` directions, `9` rays/tick) around the local Pawn head/ears (`ResolvePawnHeadLocation` + `SetAudioListenerOverride` / `SetAudioListenerAttenuationOverride`, never the trailing third-person camera) against `ECC_Visibility` solids and `AWaterBody`/`APhysicsVolume(bWaterVolume)` liquids to derive enclosure ratio, overhead ceiling ratio, mean free path, and asymmetric `P75 - P25` arrival spread.
-- **Dynamic Reverb Synthesis**: Drives either a project-assigned `USubmixEffectReverbPreset` or a procedural `UReverbEffect` on the active `FAudioDevice` to transition smoothly between dry outdoor air, semi-enclosed courtyards, spacious stone/concrete halls, and submerged underwater acoustics.
+- **Dynamic Reverb Synthesis**: Drives either a project-assigned `USubmixEffectReverbPreset` or a procedural `UReverbEffect` on the active `FAudioDevice` to transition smoothly between dry outdoor air, semi-enclosed courtyards, spacious stone/concrete halls, and dark submerged underwater acoustics (`GainHF = 0.08`).
 - **1-Hop Speed-of-Sound Early Reflections**: Emits `14` omnidirectional source probes per transient non-looping sound, computes direct-vs-reflected path delay (`34,300 cm/s` in air, `148,000 cm/s` in water), differentiates solid (`UPhysicalMaterial` restitution & density) from liquid interfaces, and traces return-path obstruction from each reflection hit back to the listener.
-- **Open-Air Detour vs Complete-Barrier Obstruction**: Evaluates multi-tier single-hop and two-hop air detour probes around occluded direct rays. Preserves gentle diffraction attenuation when any continuous open-air path remains (`bHasOpenAirPath == true`), reserving heavy Mass Law solid-wall attenuation and severe high-frequency muffling exclusively for completely sealed enclosures with zero air paths (`bHasOpenAirPath == false`), alongside Rayleigh air-liquid impedance mismatch and amplitude-threshold termination.
+- **Physical Solid Thickness, Maekawa Diffraction & Mixed Water-Air Segmentation**:
+  - **Solid Obstacles**: Evaluates barrier thickness via paired forward/reverse traces and applies architectural Mass Law (`110 kg/m^2` characteristic surface mass, `2.2 g/cm^3` default masonry density for untagged world geometry) plus internal damping so near-wall sounds remain quietly audible while scaling smoothly with wall thickness.
+  - **Open-Air Detours**: Uses Maekawa/Kurze–Anderson Fresnel barrier diffraction (`N = 2 * delta / lambda` across lateral and overhead air detours) rather than double-attenuating partial obstacles.
+  - **Water & Mixed Media**: Integrates continuous 3D water vs air path segments along direct and diffracted rays (`TraceWaterMediumIntervals`), applies bounded-pool dispersion (`exp(-0.0018 * d_cm)`), Rayleigh air-liquid boundary transmission loss (`0.16` per crossing, `<= 520 Hz`), ISO air continuation (`exp(-5.75e-6 * d_air_cm)`), and submerged ear coupling (`190–320 Hz`), scales underwater gameplay playback intensity by `UnderwaterVolumeMultiplier` (`4.0x`) without altering filter/reverb characteristics, and uses `FAudioDevice::CreateComponent` in `UAcousticAudioLibrary` before `Play()` so short transients (such as underwater footsteps) never emit an unfiltered frame-0 transient.
 - **Interactive Test Actors**: Replicated test fixtures driven at `4.0x` emitter gain: `AOrbitAudioEmitter` (360-degree binaural clock pulse emitter), `AAcousticSurfaceBeacon` (`WaterBuoy` & visible animated `TickingClock` styles), and `AAcousticObstructionController` (`E`-key / button-cycled `Unobstructed` / `PartialObstacle` / `FullObstacle` live telemetry console).
 
 ---
@@ -99,9 +102,10 @@ AirSoundSpeedCmPerSec=34300.0
 LiquidSoundSpeedCmPerSec=148000.0
 MaxEnvironmentRayCm=6500.0
 MaxAudibleSourceTraceCm=20000.0
-MinAudibleAmplitudeThreshold=0.003
+MinAudibleAmplitudeThreshold=0.025
 EmitterVolumeMultiplier=4.0
 GlobalVolumeMultiplier=1.0
+UnderwaterVolumeMultiplier=4.0
 LeftFootSocketName=foot_l
 RightFootSocketName=foot_r
 ```
