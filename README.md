@@ -66,7 +66,7 @@ The runner writes per-process logs under the destination project's `Saved/Logs/R
 
 After the migration, open the descriptor. Play `DefaultLevel` or open `LocomotorLevel`, `LookAtPOI_Level`, `NPCLevel`, and `RagdollLevel` from **Content → Levels**.
 
-See [reference behavior](Docs/ReferenceBehavior.md) for the current parity criteria and [migration into another UE5 project](Docs/Migration.md) to integrate the plugin in a C++ project. To generate the API reference, run `doxygen Doxyfile` from the repository root and open `Saved/Doxygen/html/index.html`.
+See [reference behavior](Docs/ReferenceBehavior.md) for the current parity criteria, the [performance comparison](Docs/PerformanceComparison.md) against the original sample, and [migration into another UE5 project](Docs/Migration.md) to integrate the plugin in a C++ project. To generate the API reference, run `doxygen Doxyfile` from the repository root and open `Saved/Doxygen/html/index.html`.
 
 ## Development
 
