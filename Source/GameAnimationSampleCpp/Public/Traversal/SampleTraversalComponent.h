@@ -4,6 +4,7 @@
 #include "Engine/EngineTypes.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "TimerManager.h"
+#include "Traversal/SampleTraversalTypes.h"
 #include "SampleTraversalComponent.generated.h"
 
 class UPrimitiveComponent;
@@ -23,6 +24,31 @@ class GAMEANIMATIONSAMPLECPP_API USampleTraversalComponent : public UActorCompon
     GENERATED_BODY()
 
 public:
+    /**
+     * Builds the native traversal approach struct directly without dynamic user-defined struct marshaling.
+     * Unsupported pawn classes or modes return default zeroed approach fields.
+     * @param Pawn Character whose movement state supplies the sweep.
+     * @return Native approach descriptor for EvaluateNativeTraversalClearance.
+     */
+    UFUNCTION(BlueprintCallable, Category = "Sample|Traversal")
+    static FSampleTraversalCheckInputs BuildNativeTraversalInputs(const APawn* Pawn);
+
+    /**
+     * Evaluates native traversal geometry using the strongly-typed native approach struct and writes
+     * geometric results into the caller-owned S_TraversalCheckResult struct.
+     * @param Inputs Strongly-typed traversal probe parameters.
+     * @param DebugType Trace visualization option for the selected debug level.
+     * @param TraversalCheckResult Caller-owned result struct consumed by the traversal chooser.
+     * @return True if a reachable front ledge was found.
+     */
+    UFUNCTION(BlueprintCallable, CustomThunk, Category = "Sample|Traversal",
+        meta = (CustomStructureParam = "TraversalCheckResult"))
+    bool EvaluateNativeTraversalClearance(const FSampleTraversalCheckInputs& Inputs,
+        TEnumAsByte<EDrawDebugTrace::Type> DebugType, UPARAM(ref) int32& TraversalCheckResult);
+
+    /** Reads native approach inputs and caller result struct from the Blueprint VM. */
+    DECLARE_FUNCTION(execEvaluateNativeTraversalClearance);
+
     /**
      * Writes the native approach into the existing imported traversal input struct.
      * Unsupported pawn classes or modes return the authored struct defaults.

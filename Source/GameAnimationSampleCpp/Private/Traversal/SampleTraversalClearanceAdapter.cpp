@@ -9,6 +9,7 @@
 #include "Traversal/SampleTraversalClearance.h"
 #include "UObject/StructOnScope.h"
 #include "UObject/UnrealType.h"
+#include "Utilities/SamplePropertyAccess.h"
 
 namespace
 {
@@ -28,21 +29,21 @@ namespace
 
         FVector Vector(FName Name) const
         {
-            const auto* Property = FindFProperty<FStructProperty>(Type, Name);
+            const auto* Property = SamplePropertyAccess::FindCachedProperty<FStructProperty>(Type, Name);
             return Property && Property->Struct == TBaseStructure<FVector>::Get()
                 ? *Property->ContainerPtrToValuePtr<const FVector>(Data) : FVector::ZeroVector;
         }
 
         double Number(FName Name) const
         {
-            const auto* Property = FindFProperty<FNumericProperty>(Type, Name);
+            const auto* Property = SamplePropertyAccess::FindCachedProperty<FNumericProperty>(Type, Name);
             return Property && Property->IsFloatingPoint()
                 ? Property->GetFloatingPointPropertyValue(Property->ContainerPtrToValuePtr<void>(Data)) : 0.0;
         }
 
         void Set(FName Name, const FVector& Value) const
         {
-            const auto* Property = FindFProperty<FStructProperty>(Type, Name);
+            const auto* Property = SamplePropertyAccess::FindCachedProperty<FStructProperty>(Type, Name);
             if (Property && Property->Struct == TBaseStructure<FVector>::Get())
             {
                 *Property->ContainerPtrToValuePtr<FVector>(Data) = Value;
@@ -51,7 +52,7 @@ namespace
 
         void Set(FName Name, double Value) const
         {
-            const auto* Property = FindFProperty<FNumericProperty>(Type, Name);
+            const auto* Property = SamplePropertyAccess::FindCachedProperty<FNumericProperty>(Type, Name);
             if (Property && Property->IsFloatingPoint())
             {
                 Property->SetFloatingPointPropertyValue(Property->ContainerPtrToValuePtr<void>(Data), Value);
@@ -60,7 +61,7 @@ namespace
 
         void Set(FName Name, bool Value) const
         {
-            if (const auto* Property = FindFProperty<FBoolProperty>(Type, Name))
+            if (const auto* Property = SamplePropertyAccess::FindCachedProperty<FBoolProperty>(Type, Name))
             {
                 Property->SetPropertyValue_InContainer(Data, Value);
             }
@@ -68,7 +69,7 @@ namespace
 
         void SetEnum(FName Name, uint8 Value) const
         {
-            const auto* Property = Type->FindPropertyByName(Name);
+            const auto* Property = SamplePropertyAccess::FindCachedProperty(Type, Name);
             if (const auto* Enum = CastField<FEnumProperty>(Property))
             {
                 Enum->GetUnderlyingProperty()->SetIntPropertyValue(Enum->ContainerPtrToValuePtr<void>(Data),
@@ -82,7 +83,7 @@ namespace
 
         void SetObject(FName Name, UObject* Value) const
         {
-            if (const auto* Field = FindFProperty<FObjectPropertyBase>(Type, Name);
+            if (const auto* Field = SamplePropertyAccess::FindCachedProperty<FObjectPropertyBase>(Type, Name);
                 Field && (!Value || Value->IsA(Field->PropertyClass)))
             {
                 Field->SetObjectPropertyValue_InContainer(Data, Value);
@@ -92,7 +93,7 @@ namespace
 
     UObject* ReadPawnObject(const APawn& Pawn, FName Name)
     {
-        const auto* Field = FindFProperty<FObjectPropertyBase>(Pawn.GetClass(), Name);
+        const auto* Field = SamplePropertyAccess::FindCachedProperty<FObjectPropertyBase>(Pawn.GetClass(), Name);
         return Field ? Field->GetObjectPropertyValue_InContainer(&Pawn) : nullptr;
     }
 
@@ -145,15 +146,40 @@ namespace
 
     const UCapsuleComponent* GetTraversalCapsule(const USampleTraversalComponent& Component)
     {
-        const auto* Character = FindFProperty<FStructProperty>(Component.GetClass(), TEXT("CharacterProperties"));
+        const auto* Character = SamplePropertyAccess::FindCachedProperty<FStructProperty>(
+            Component.GetClass(), TEXT("CharacterProperties"));
         if (!Character)
         {
             return nullptr;
         }
-        const auto* Capsule = FindFProperty<FObjectPropertyBase>(Character->Struct,
+        const auto* Capsule = SamplePropertyAccess::FindCachedProperty<FObjectPropertyBase>(Character->Struct,
             TEXT("Capsule_21_D1F3797D47A5FB49C3DFAE8FAB15AFCC"));
         return Capsule ? Cast<UCapsuleComponent>(Capsule->GetObjectPropertyValue_InContainer(
             Character->ContainerPtrToValuePtr<void>(&Component))) : nullptr;
+    }
+
+    FSampleTraversalCheckInputs ToNativeInputs(const FSampleTraversalApproach& Approach)
+    {
+        FSampleTraversalCheckInputs Out;
+        Out.TraceForwardDirection = Approach.Direction;
+        Out.TraceOriginOffset = Approach.StartOffset;
+        Out.TraceEndOffset = Approach.EndOffset;
+        Out.TraceForwardDistance = Approach.Distance;
+        Out.TraceRadius = static_cast<double>(Approach.Radius);
+        Out.TraceHalfHeight = static_cast<double>(Approach.HalfHeight);
+        return Out;
+    }
+
+    FSampleTraversalApproach ToApproach(const FSampleTraversalCheckInputs& Inputs)
+    {
+        FSampleTraversalApproach Approach;
+        Approach.Direction = Inputs.TraceForwardDirection;
+        Approach.StartOffset = Inputs.TraceOriginOffset;
+        Approach.EndOffset = Inputs.TraceEndOffset;
+        Approach.Distance = Inputs.TraceForwardDistance;
+        Approach.Radius = static_cast<float>(Inputs.TraceRadius);
+        Approach.HalfHeight = static_cast<float>(Inputs.TraceHalfHeight);
+        return Approach;
     }
 
     void ResetGeometry(const FBlueprintStructure& Output)
@@ -200,6 +226,62 @@ namespace
             }
         }
     }
+}
+
+FSampleTraversalCheckInputs USampleTraversalComponent::BuildNativeTraversalInputs(const APawn* Pawn)
+{
+    if (const auto* Cmc = Cast<ASampleCmcCharacter>(Pawn); Cmc && Cmc->GetCharacterMovement())
+    {
+        return ToNativeInputs(Cmc->BuildTraversalApproach());
+    }
+    if (const auto* Mover = Cast<ASampleMoverCharacter>(Pawn))
+    {
+        FSampleTraversalApproach Approach;
+        if (Mover->TryBuildTraversalApproach(Approach))
+        {
+            return ToNativeInputs(Approach);
+        }
+    }
+    return {};
+}
+
+bool USampleTraversalComponent::EvaluateNativeTraversalClearance(
+    const FSampleTraversalCheckInputs&, TEnumAsByte<EDrawDebugTrace::Type>, int32&)
+{
+    checkNoEntry();
+    return false;
+}
+
+DEFINE_FUNCTION(USampleTraversalComponent::execEvaluateNativeTraversalClearance)
+{
+    P_GET_STRUCT_REF(FSampleTraversalCheckInputs, Inputs);
+    P_GET_PROPERTY(FByteProperty, DebugType);
+    const FBlueprintStructure Output = FBlueprintStructure::Read(Stack);
+    P_FINISH;
+
+    P_NATIVE_BEGIN;
+    bool& bAccepted = *static_cast<bool*>(RESULT_PARAM);
+    bAccepted = false;
+    const bool bValidOutput = Output.Data && Output.Type &&
+        Output.Type->GetFName() == TEXT("S_TraversalCheckResult");
+    if (bValidOutput)
+    {
+        ResetGeometry(Output);
+    }
+    AActor* Pawn = P_THIS->GetOwner();
+    const UCapsuleComponent* Capsule = GetTraversalCapsule(*P_THIS);
+    if (Pawn && IsValid(Capsule) && bValidOutput)
+    {
+        int32 DebugLevel = 0;
+        float DebugDuration = 0.0f;
+        P_THIS->ReadTraversalDebugSettings(DebugLevel, DebugDuration);
+        const FSampleTraversalClearance Result = FSampleTraversalClearanceQuery::Query(*Pawn, ToApproach(Inputs),
+            Capsule->GetUnscaledCapsuleRadius(), Capsule->GetUnscaledCapsuleHalfHeight(),
+            static_cast<EDrawDebugTrace::Type>(DebugType), DebugLevel, DebugDuration);
+        WriteResult(Output, Result);
+        bAccepted = Result.bCanReachFront;
+    }
+    P_NATIVE_END;
 }
 
 bool USampleTraversalComponent::EvaluateTraversalClearance(int32&, TEnumAsByte<EDrawDebugTrace::Type>, int32&)
@@ -262,23 +344,32 @@ DEFINE_FUNCTION(USampleTraversalComponent::execBuildImportedTraversalProperties)
 bool USampleTraversalComponent::TryAuthoredTraversal(const FSampleTraversalApproach& Approach, EDrawDebugTrace::Type DebugType)
 {
     UFunction* Function = FindFunction(TEXT("TryTraversalAction"));
-    const auto* Inputs = Function ? FindFProperty<FStructProperty>(Function, TEXT("Inputs")) : nullptr;
-    const auto* CheckFailed = Function ? FindFProperty<FBoolProperty>(Function, TEXT("TraversalCheckFailed")) : nullptr;
-    const auto* MontageFailed = Function ? FindFProperty<FBoolProperty>(Function, TEXT("MontageSelectionFailed")) : nullptr;
-    if (!Inputs || Inputs->Struct->GetFName() != TEXT("S_TraversalCheckInputs") || !CheckFailed || !MontageFailed)
+    const auto* Inputs = Function ? SamplePropertyAccess::FindCachedProperty<FStructProperty>(Function, TEXT("Inputs")) : nullptr;
+    const auto* CheckFailed = Function ? SamplePropertyAccess::FindCachedProperty<FBoolProperty>(Function, TEXT("TraversalCheckFailed")) : nullptr;
+    const auto* MontageFailed = Function ? SamplePropertyAccess::FindCachedProperty<FBoolProperty>(Function, TEXT("MontageSelectionFailed")) : nullptr;
+    const bool bIsNativeInputs = Inputs && Inputs->Struct == FSampleTraversalCheckInputs::StaticStruct();
+    const bool bIsImportedInputs = Inputs && Inputs->Struct && Inputs->Struct->GetFName() == TEXT("S_TraversalCheckInputs");
+    if ((!bIsNativeInputs && !bIsImportedInputs) || !CheckFailed || !MontageFailed)
     {
         return false;
     }
 
     FStructOnScope Args(Function);
     uint8* Data = Args.GetStructMemory();
-    const FBlueprintStructure Probe{Inputs->Struct.Get(), Inputs->ContainerPtrToValuePtr<void>(Data)};
-    WriteApproach(Probe, Approach);
-    if (const auto* Debug = FindFProperty<FByteProperty>(Function, TEXT("DebugType")))
+    if (bIsNativeInputs)
+    {
+        *Inputs->ContainerPtrToValuePtr<FSampleTraversalCheckInputs>(Data) = ToNativeInputs(Approach);
+    }
+    else
+    {
+        const FBlueprintStructure Probe{Inputs->Struct.Get(), Inputs->ContainerPtrToValuePtr<void>(Data)};
+        WriteApproach(Probe, Approach);
+    }
+    if (const auto* Debug = SamplePropertyAccess::FindCachedProperty<FByteProperty>(Function, TEXT("DebugType")))
     {
         Debug->SetPropertyValue_InContainer(Data, static_cast<uint8>(DebugType));
     }
-    else if (const auto* DebugEnum = FindFProperty<FEnumProperty>(Function, TEXT("DebugType")))
+    else if (const auto* DebugEnum = SamplePropertyAccess::FindCachedProperty<FEnumProperty>(Function, TEXT("DebugType")))
     {
         DebugEnum->GetUnderlyingProperty()->SetIntPropertyValue(DebugEnum->ContainerPtrToValuePtr<void>(Data),
             static_cast<uint64>(DebugType));
