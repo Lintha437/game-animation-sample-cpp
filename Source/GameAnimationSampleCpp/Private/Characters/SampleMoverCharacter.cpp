@@ -60,10 +60,22 @@ namespace
         double Backward = 0.0;
     };
 
+    int32 ReadCachedCVarInt(IConsoleVariable*& Slot, const TCHAR* Name)
+    {
+        if (!Slot)
+        {
+            Slot = IConsoleManager::Get().FindConsoleVariable(Name);
+        }
+        return Slot ? Slot->GetInt() : 0;
+    }
+
     FMovementDirectionLimits ResolveDirectionLimits(int64 Rotation, EAuthoredMovementSector Sector)
     {
-        const int32 Style = UKismetSystemLibrary::GetConsoleVariableIntValue(
-            Rotation == AimRotationMode ? TEXT("DDCvar.AimStyle") : TEXT("DDCvar.StrafeStyle"));
+        static IConsoleVariable* AimStyleVar = nullptr;
+        static IConsoleVariable* StrafeStyleVar = nullptr;
+        const int32 Style = Rotation == AimRotationMode
+            ? ReadCachedCVarInt(AimStyleVar, TEXT("DDCvar.AimStyle"))
+            : ReadCachedCVarInt(StrafeStyleVar, TEXT("DDCvar.StrafeStyle"));
         switch (Style)
         {
         case 0:
@@ -86,7 +98,7 @@ namespace
 
     const FMapProperty* FindMovementModeMap(const ASampleMoverCharacter& Pawn)
     {
-        const auto* Map = FindFProperty<FMapProperty>(Pawn.GetClass(), TEXT("MovementModeMap"));
+        const auto* Map = SamplePropertyAccess::FindCachedProperty<FMapProperty>(Pawn.GetClass(), TEXT("MovementModeMap"));
         return Map && CastField<FNameProperty>(Map->KeyProp) ? Map : nullptr;
     }
 
@@ -126,7 +138,7 @@ namespace
 
     const FArrayProperty* FindMoverTargets(const ASampleMoverCharacter& Pawn)
     {
-        const auto* Array = FindFProperty<FArrayProperty>(Pawn.GetClass(), TEXT("TargetableActors"));
+        const auto* Array = SamplePropertyAccess::FindCachedProperty<FArrayProperty>(Pawn.GetClass(), TEXT("TargetableActors"));
         const auto* Inner = Array ? CastField<FObjectPropertyBase>(Array->Inner) : nullptr;
         return Inner && Inner->PropertyClass == AActor::StaticClass() ? Array : nullptr;
     }
@@ -134,8 +146,8 @@ namespace
     int64 GetSnapshotRotationMode(const ASampleMoverCharacter& Pawn, FName Snapshot)
     {
         const FStructProperty* Custom = FindSnapshot(Pawn, Snapshot);
-        const FProperty* Rotation = Custom ? Custom->Struct->FindPropertyByName(
-            TEXT("RotationMode_11_A4BE1D7943913AA41D3A5BB9A6A7B0A9")) : nullptr;
+        const FProperty* Rotation = Custom ? SamplePropertyAccess::FindCachedProperty(
+            Custom->Struct, TEXT("RotationMode_11_A4BE1D7943913AA41D3A5BB9A6A7B0A9")) : nullptr;
         return Rotation ? ReadEnum(*Rotation, Rotation->ContainerPtrToValuePtr<void>(
             Custom->ContainerPtrToValuePtr<void>(&Pawn))) : FaceMovement;
     }
@@ -147,7 +159,7 @@ namespace
 
     EAuthoredMovementSector ReadDirectionSector(const UScriptStruct* Type, const void* Data)
     {
-        const auto* Field = Type ? Type->FindPropertyByName(MovementSectorField) : nullptr;
+        const auto* Field = Type ? SamplePropertyAccess::FindCachedProperty(Type, MovementSectorField) : nullptr;
         return Field ? static_cast<EAuthoredMovementSector>(ReadEnum(*Field, Field->ContainerPtrToValuePtr<void>(Data)))
             : EAuthoredMovementSector::Forward;
     }
@@ -299,7 +311,8 @@ void ASampleMoverCharacter::UpdateMoverRuntime()
 void ASampleMoverCharacter::DrawMoverMovementDebug()
 {
 #if ENABLE_DRAW_DEBUG
-    if (!IsLocallyControlled() || !UKismetSystemLibrary::GetConsoleVariableBoolValue(TEXT("DDCvar.DrawCharacterDebugShapes")))
+    static IConsoleVariable* DrawDebugShapesVar = nullptr;
+    if (!IsLocallyControlled() || ReadCachedCVarInt(DrawDebugShapesVar, TEXT("DDCvar.DrawCharacterDebugShapes")) == 0)
     {
         return;
     }
@@ -574,7 +587,7 @@ void ASampleMoverCharacter::RemoveMoverTarget(AActor* TargetToRemove)
 
 void ASampleMoverCharacter::UpdateMoverTarget()
 {
-    const auto* Current = FindFProperty<FObjectPropertyBase>(GetClass(), TEXT("TargetedActor"));
+    const auto* Current = SamplePropertyAccess::FindCachedProperty<FObjectPropertyBase>(GetClass(), TEXT("TargetedActor"));
     const auto* Property = FindMoverTargets(*this);
     if (!Current || !Property)
     {
@@ -582,6 +595,14 @@ void ASampleMoverCharacter::UpdateMoverTarget()
     }
 
     FScriptArrayHelper Targets(Property, Property->ContainerPtrToValuePtr<void>(this));
+    if (Targets.Num() == 0)
+    {
+        if (Current->GetObjectPropertyValue_InContainer(this) != nullptr)
+        {
+            Current->SetObjectPropertyValue_InContainer(this, nullptr);
+        }
+        return;
+    }
     const auto* Item = CastFieldChecked<FObjectPropertyBase>(Property->Inner);
     const FVector Origin = GetActorLocation();
     AActor* Nearest = nullptr;
@@ -611,12 +632,13 @@ void ASampleMoverCharacter::UpdateMoverTarget()
 
 void ASampleMoverCharacter::UpdateMoverTwinStick()
 {
-    const auto* Mode = FindFProperty<FBoolProperty>(GetClass(), TEXT("TwinStickMode"));
+    const auto* Mode = SamplePropertyAccess::FindCachedProperty<FBoolProperty>(GetClass(), TEXT("TwinStickMode"));
     if (!Mode)
     {
         return;
     }
-    const bool bTwinStick = UKismetSystemLibrary::GetConsoleVariableIntValue(TEXT("DDCvar.ControlStyle")) == 1;
+    static IConsoleVariable* ControlStyleVar = nullptr;
+    const bool bTwinStick = ReadCachedCVarInt(ControlStyleVar, TEXT("DDCvar.ControlStyle")) == 1;
     Mode->SetPropertyValue_InContainer(this, bTwinStick);
     AController* OwnerController = GetController();
     if (!bTwinStick || !IsValid(OwnerController))
@@ -670,7 +692,7 @@ bool ASampleMoverCharacter::CanStartMoverTraversal() const
 uint8 ASampleMoverCharacter::GetAuthoredGaitValue() const
 {
     const auto* Snapshot = FindSnapshot(*this, TEXT("MoverCustomInputs_PostSim"));
-    const auto* Gait = Snapshot ? Snapshot->Struct->FindPropertyByName(MoverGaitField) : nullptr;
+    const auto* Gait = Snapshot ? SamplePropertyAccess::FindCachedProperty(Snapshot->Struct, MoverGaitField) : nullptr;
     return Gait ? static_cast<uint8>(ReadEnum(*Gait, Gait->ContainerPtrToValuePtr<void>(
         Snapshot->ContainerPtrToValuePtr<void>(this)))) : MoverGaitWalk;
 }
@@ -976,7 +998,7 @@ FMoverInputCmdContext ASampleMoverCharacter::BuildMoverInputCommand(int32 SimTim
     Input->SetMoveInput(EMoveInputType::DirectionalIntent,
         bPassivePush ? PassivePushDir * 0.55 : AuthoredMoveInput);
     Input->ControlRotation = ResolveAimingRotation();
-    const auto* Jump = FindFProperty<FBoolProperty>(GetClass(), MoverJumpEdge);
+    const auto* Jump = SamplePropertyAccess::FindCachedProperty<FBoolProperty>(GetClass(), MoverJumpEdge);
     Input->bIsJumpJustPressed = Jump && Jump->GetPropertyValue_InContainer(this);
     Input->bIsJumpPressed = SampleWaterPhysics::IsJumpInputHeld(*this, MoverJumpAction);
 
@@ -987,14 +1009,14 @@ FMoverInputCmdContext ASampleMoverCharacter::BuildMoverInputCommand(int32 SimTim
     {
         FStructOnScope Args(Rotation);
         ProcessEvent(Rotation, Args.GetStructMemory());
-        CopyEnum(CustomType->FindPropertyByName(TEXT("RotationMode_11_A4BE1D7943913AA41D3A5BB9A6A7B0A9")),
+        CopyEnum(SamplePropertyAccess::FindCachedProperty(CustomType, TEXT("RotationMode_11_A4BE1D7943913AA41D3A5BB9A6A7B0A9")),
             CustomData, Rotation->GetReturnProperty(), Args.GetStructMemory());
     }
     Input->OrientationIntent = ResolveOrientationIntent();
     SetEnumByte(CustomType, CustomData, MoverGaitField, ResolveGaitValue());
     WriteNumber(CustomType, CustomData, TEXT("ControlRotationRate_29_A6F8894147153250CDA5C889CD9DB171"),
         ReadNumber(GetClass(), this, TEXT("ControlRotationRate")));
-    const auto* Crouch = FindFProperty<FBoolProperty>(CustomType, TEXT("WantsToCrouch_28_911DFFDE4A6B03A7346BE8A33869E3D6"));
+    const auto* Crouch = SamplePropertyAccess::FindCachedProperty<FBoolProperty>(CustomType, TEXT("WantsToCrouch_28_911DFFDE4A6B03A7346BE8A33869E3D6"));
     if (Crouch)
     {
         Crouch->SetPropertyValue_InContainer(CustomData, ReadIntent(FindSnapshot(*this, TEXT("PlayerInputState")),
@@ -1004,8 +1026,8 @@ FMoverInputCmdContext ASampleMoverCharacter::BuildMoverInputCommand(int32 SimTim
     {
         FStructOnScope Args(Direction);
         ProcessEvent(Direction, Args.GetStructMemory());
-        CopyEnum(CustomType->FindPropertyByName(MovementSectorField),
-            CustomData, Direction->FindPropertyByName(TEXT("MovementDirection")), Args.GetStructMemory());
+        CopyEnum(SamplePropertyAccess::FindCachedProperty(CustomType, MovementSectorField),
+            CustomData, SamplePropertyAccess::FindCachedProperty(Direction, TEXT("MovementDirection")), Args.GetStructMemory());
         WriteNumber(CustomType, CustomData, DirectionalOffsetField,
             ReadNumber(Direction, Args.GetStructMemory(), TEXT("RotationOffset")));
     }
@@ -1059,7 +1081,7 @@ void ASampleMoverCharacter::ApplyMoverCrouchInput(const FMoverTimeStep& TimeStep
     {
         const auto* Custom = FindSnapshot(*this, TEXT("MoverCustomInputs_PreSim"));
         const void* Data = Custom ? FindCustomInput(InputCmd.InputCollection, Custom->Struct) : nullptr;
-        const auto* Crouch = Data ? FindFProperty<FBoolProperty>(Custom->Struct,
+        const auto* Crouch = Data ? SamplePropertyAccess::FindCachedProperty<FBoolProperty>(Custom->Struct,
             TEXT("WantsToCrouch_28_911DFFDE4A6B03A7346BE8A33869E3D6")) : nullptr;
         if (Crouch && Crouch->GetPropertyValue_InContainer(Data))
         {
@@ -1074,13 +1096,13 @@ void ASampleMoverCharacter::ApplyMoverCrouchInput(const FMoverTimeStep& TimeStep
 
 FRotator ASampleMoverCharacter::ResolveAimingRotation() const
 {
-    const auto* Target = FindFProperty<FObjectPropertyBase>(GetClass(), TEXT("TargetedActor"));
+    const auto* Target = SamplePropertyAccess::FindCachedProperty<FObjectPropertyBase>(GetClass(), TEXT("TargetedActor"));
     const auto* Actor = Target ? Cast<AActor>(Target->GetObjectPropertyValue_InContainer(this)) : nullptr;
     if (IsValid(Actor))
     {
         return FRotator(0.0, (Actor->GetActorLocation() - GetActorLocation()).Rotation().Yaw, 0.0);
     }
-    const auto* TwinStick = FindFProperty<FBoolProperty>(GetClass(), TEXT("TwinStickMode"));
+    const auto* TwinStick = SamplePropertyAccess::FindCachedProperty<FBoolProperty>(GetClass(), TEXT("TwinStickMode"));
     if (TwinStick && TwinStick->GetPropertyValue_InContainer(this))
     {
         const auto* Aim = FindSnapshot(*this, TEXT("TwinStickAimRotation"));

@@ -7,6 +7,8 @@
 
 class APawn;
 class UCapsuleComponent;
+class UCharacterMovementComponent;
+class UCharacterMoverComponent;
 
 /**
  * Compact replicated push state synchronizing passive collision-driven locomotion to remote clients.
@@ -43,6 +45,9 @@ class GAMEANIMATIONSAMPLECPP_API USamplePawnPushComponent : public UActorCompone
 public:
     /** Configures default pushing tuning, replication, and PrePhysics ticking. */
     USamplePawnPushComponent();
+
+    /** Caches owner pawn and movement/collision components to avoid per-frame component scans. */
+    virtual void BeginPlay() override;
 
     /** Registers replicated passive-push state properties. */
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
@@ -126,18 +131,27 @@ public:
 
 private:
     void EvaluatePawnPush(float DeltaTime, bool bApplyToNeighbors);
+    void RefreshOwnerCache() const;
     void NotifyIncomingPush(const FVector& PushDirection, double WorldTime);
     void UpdateReplicatedPushState(APawn& OwnerPawn, double WorldTime);
-    bool IsPawnEligibleForPush(const APawn& Candidate, const UCapsuleComponent*& OutCapsule) const;
+    static bool IsPawnEligibleForPush(const APawn& Candidate, const UCapsuleComponent*& OutCapsule,
+        const USamplePawnPushComponent* CandidatePush = nullptr);
     static bool ArePawnsIgnoringEachOther(const APawn& A, const UCapsuleComponent& CapsuleA,
         const APawn& B, const UCapsuleComponent& CapsuleB);
-    static FVector ResolvePawnVelocity2D(const APawn& Pawn);
-    static FVector ResolvePawnInputDirection2D(const APawn& Pawn);
-    static void ApplyHorizontalPushVelocity(APawn& Target, const FVector& PushDirection, double DesiredSpeed);
+    static FVector ResolvePawnVelocity2D(const APawn& Pawn, const USamplePawnPushComponent* PushComp = nullptr);
+    static FVector ResolvePawnInputDirection2D(const APawn& Pawn, const USamplePawnPushComponent* PushComp = nullptr);
+    static void ApplyHorizontalPushVelocity(APawn& Target, const FVector& PushDirection, double DesiredSpeed,
+        USamplePawnPushComponent* TargetPush = nullptr);
 
     /** Authoritative passive-push direction replicated for autonomous and simulated proxy footwork. */
     UPROPERTY(Replicated)
     FSamplePawnPushMotionState ReplicatedPushMotion;
+
+    mutable TWeakObjectPtr<APawn> CachedOwnerPawn;
+    mutable TWeakObjectPtr<UCapsuleComponent> CachedCapsule;
+    mutable TWeakObjectPtr<UCharacterMovementComponent> CachedCmc;
+    mutable TWeakObjectPtr<UCharacterMoverComponent> CachedMover;
+    mutable bool bOwnerCacheInitialized = false;
 
     bool bActivelyPushing = false;
     float ActivePusherMaxSpeed = FLT_MAX;
