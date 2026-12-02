@@ -85,7 +85,7 @@ Regenerate Visual Studio / IDE project files and build your Editor and Game targ
 
 ```powershell
 # Example using UnrealBuildTool on Windows
-& "D:\Program Files\Epic Games\UE_5.9\Engine\Build\BatchFiles\Build.bat" YourProjectEditor Win64 Development -Project="Path\To\YourProject.uproject" -WaitMutex
+& "<UE5_ROOT>\Engine\Build\BatchFiles\Build.bat" YourProjectEditor Win64 Development -Project="Path\To\YourProject.uproject" -WaitMutex
 ```
 
 ### 5. Optional Project Configuration (`DefaultGame.ini`)

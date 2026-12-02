@@ -7,9 +7,9 @@ This report evaluates end-to-end performance, memory footprint, load latency, su
 2. Retirement of 15 migrated non-animation runtime Blueprints (including `PC_Sandbox` and `PC_Locomotor`), and
 3. Conversion of the camera and traversal Blueprint interface payloads `S_CharacterPropertiesForCamera` and `S_TraversalCheckInputs` (plus their 5 `UserDefinedEnum` bindings across `BPI_SandboxCharacter_Pawn`, `CHT_CameraRig`, `CameraDirector_SandboxCharacter`, `AC_TraversalLogic`, `SandboxCharacter_CMC`, and `SandboxCharacter_Mover`) into native C++ `USTRUCT` / `UENUM` types (`FSampleCharacterPropertiesForCamera` and `FSampleTraversalCheckInputs`).
 
-Across alternating standalone headless (`-NullRHI`), standalone rendered DX12 (`1280x720`, uncapped frame rate), interactive Play-In-Editor (PIE), 3-player Listen Server multiplayer, and direct `UFUNCTION` micro-benchmarks on identical hardware (`i9-13980HX`, `RTX 4080 Laptop GPU`, `32 GB` RAM, `UE 5.9.0-60738873`):
+Across alternating standalone headless (`-NullRHI`), standalone rendered DX12 (`1280x720`, uncapped frame rate), interactive Play-In-Editor (PIE), 3-player Listen Server multiplayer, and direct `UFUNCTION` micro-benchmarks on identical hardware (`i9-13980HX`, `RTX 4080 Laptop GPU`, `32 GB` RAM, `UE 5.9.0`):
 
-- **Eliminating Blueprint `UUserDefinedStruct` marshaling flips interface micro-benchmarks from `+4–10%` slower to `-5%`..`-59%` faster**: Moving `S_CharacterPropertiesForCamera` and `S_TraversalCheckInputs` to native C++ structs cuts Blueprint wrapper call latency on `get_properties_for_camera` from `4.5908 -> 3.9246 us/call` (**-5.1%** vs `Orig` `4.1351 us`) and `get_traversal_check_inputs` from `4.7527 -> 3.7562 us/call` (**-17.0%** vs `Orig` `4.5237 us`), while direct native C++ calls (`BuildNativeCameraProperties` at **`2.0735 us/call`** and `BuildNativeTraversalInputs` at **`1.8649 us/call`**) run **2.0x–2.4x faster gross** (~3.1x–4.5x net above the `1.1023 us` Python-`UFunction` floor).
+- **Eliminating Blueprint `UUserDefinedStruct` marshaling flips interface micro-benchmarks from `+4–10%` slower to `-5%`..`-59%` faster**: Moving `S_CharacterPropertiesForCamera` and `S_TraversalCheckInputs` to native C++ structs cuts Blueprint wrapper call latency on `get_properties_for_camera` from `4.5908 -> 3.9246 us/call` (**-5.1%** vs `Orig` `4.1351 us`) and `get_traversal_check_inputs` from `4.7527 -> 3.7562 us/call` (**-17.0%** vs `Orig` `4.5237 us`), while direct native C++ calls (`BuildNativeCameraProperties` at **`2.0735 us/call`** and `BuildNativeTraversalInputs` at **`1.8649 us/call`**) run **2.0x–2.4x faster gross** (~3.1x–4.5x net above the `1.1023 us` `PythonScriptPlugin` `UFunction` invocation floor).
 - **`Pre-CMC` native update hits `85.5%` reduction (`6.91x` gross speedup)**: `UpdateBeforeCmcTick` (`pre_cmc_update_direct`) drops from `18.1320 us/call` (`Orig`) / `12.0007 us/call` (pre-optimization C++) to **`2.6235 us/call`**.
 - **Native `TickActors` now beats `Orig` in every sandbox scenario (`-9.1%` to `-17.6%`)**: Combined property caching, world pawn/water caches, and native `USTRUCT` parameters reduce PIE `TickActors` by **3.3%–31.9%** relative to pre-optimization `Cpp`, outperforming `Orig` across **7 of 8 PIE scenarios by 9.2%–17.6%** (`multiplayer_3p` drops **-13.9%** from `1.4134 -> 1.2165 ms` despite `9` active `SamplePawnPushComponent` ticks) and across **5 of 6 `-NullRHI` scenarios by 9.1%–13.9%**.
 - **CPU-bound simulation levels deliver up to `33.4%` lower frame time**: Under `-NullRHI`, `Cpp` cuts median frame time by **33.4%** (`DefaultLevel` Mover: `2.382 -> 1.588 ms`), **18.4%** (`RagdollLevel`: `4.442 -> 3.626 ms`), **14.8%** (`NPCLevel`: `2.707 -> 2.305 ms`), and **3.1%** (`LookAtPOI_Level`). Under uncapped `DX12`, `Cpp` cuts `GameThreadTime` mean by **26.2%** (`DefaultLevel:mover`), **18.2%** (`RagdollLevel`), and **15.1%** (`NPCLevel`), cutting rendered frame time by **9.5%–18.6%**.
@@ -23,11 +23,11 @@ Across alternating standalone headless (`-NullRHI`), standalone rendered DX12 (`
 
 | Component | Specification |
 | --- | --- |
-| Operating System | Windows 11 (26H2) `[10.0.26300.9974]` |
-| CPU | 13th Gen Intel Core i9-13980HX (24 cores, 32 logical processors) |
+| Operating System | Windows 11 (64-bit) |
+| CPU | Intel Core i9-13980HX (24 cores, 32 logical processors) |
 | GPU | NVIDIA GeForce RTX 4080 Laptop GPU |
-| Physical Memory | 32 GB (`33,959,809,024` bytes) |
-| Engine Build | Unreal Engine 5.9.0 (`5.9.0-60738873+++UE5+Release-5.9`, `Development`) |
+| Physical Memory | 32 GB RAM |
+| Engine Build | Unreal Engine 5.9.0 (`Development`) |
 | Graphics RHI | DirectX 12 (`SM6`, 1280x720 windowed, `r.VSync=0`, `t.MaxFPS=0`) and `-NullRHI` |
 
 ### 2.2 Evaluation Tracks
@@ -35,7 +35,7 @@ Across alternating standalone headless (`-NullRHI`), standalone rendered DX12 (`
 1. **Static Codebase & Asset Inventory**: `Content/` size/file counts (tracking retired Blueprint and `UserDefinedStruct` removal), native C++ line counts across runtime/editor modules and plugins, Visual Studio filter verification, and Automation timings.
 2. **Standalone `-game` (`-NullRHI` & Rendered DX12)**: Alternating 2-run paired passes (`Orig` vs `Cpp`) using `-game -Unattended -Benchmark -FPS=60 -Seconds=7 -ExecCmds="csvprofile frames=300"` (plus `r.VSync 0, t.MaxFPS 0` in DX12). The first 30 warmup frames of each 300-frame capture are discarded, and 2-run means of per-run medians/means/P95s are reported. Process memory (`WorkingSet64`, `PrivateMemorySize64`) is sampled every `250 ms`, and map load time uses `LogLoad: Took ... seconds to LoadMap(...)`.
 3. **Interactive PIE Workloads (Standalone & 3-Client Listen Server)**: Fixed Editor telemetry with background CPU throttling disabled (`bThrottleCPUWhenNotForeground=False`, `bAllowSlateThrottling=False`, `r.VSyncEditor=0`, `t.MaxFPS=0`), `45` warmup ticks, `180–240` measured interactive ticks (`CsvProfile Start` / `Stop`, `15` leading frames trimmed), scripted `EnhancedInput` injection, traversal probing, NPC StateTree execution, ragdoll cycling, LookAt POI zone switching, and `ServerTravel` transitions.
-4. **Direct Call Micro-Benchmarks**: `3,000` consecutive PIE invocations (`1,000` for legacy Blueprint-only world actors) comparing Blueprint VM paths against native C++ methods and direct native `USTRUCT` builders, calibrated against `UAcousticAudioSubsystem::GetUnderwaterVolumeMultiplier()` (`1.1023 us/call`).
+4. **Direct Call Micro-Benchmarks**: `3,000` consecutive PIE invocations (`1,000` for legacy Blueprint-only world actors) comparing Blueprint VM paths against native C++ methods and direct native `USTRUCT` builders, calibrated against `UAcousticAudioSubsystem::GetUnderwaterVolumeMultiplier()` (`1.1023 us/call` `PythonScriptPlugin` `UFunction` invocation baseline).
 5. **Native Automation & Repository Verification**: Headless `-NullRHI` execution of all `38` Unreal Automation tests (`GameAnimationSampleCpp+SampleLocomotion+AcousticPathTracing`) plus repository metadata, Git LFS, and Visual Studio solution filter checks.
 
 ---
@@ -165,7 +165,7 @@ Warm PIE `ServerTravel` is now **faster in all 3 transitions (`-1.2%` to `-11.0%
 
 ## 7. Direct Function Call Micro-Benchmarks (`N = 3,000` Calls in PIE)
 
-Calibrated against `UAcousticAudioSubsystem::GetUnderwaterVolumeMultiplier()` (**`1.1023 us/call`** Python-to-`UFUNCTION` floor):
+Calibrated against `UAcousticAudioSubsystem::GetUnderwaterVolumeMultiplier()` (**`1.1023 us/call`** `PythonScriptPlugin`-to-`UFUNCTION` reflection baseline):
 
 | Operation | `Orig` (`us/call`) | `Pre-Opt Cpp` (`us/call`) | `Final Cpp` (`us/call`) | Final vs `Orig` | Architectural Path |
 | --- | --- | --- | --- | --- | --- |
