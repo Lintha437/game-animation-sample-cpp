@@ -6,9 +6,11 @@ DerivedDataCache/
 
 # Generated IDE state
 .vs/
+/.vsconfig
 .vscode/
 .idea/
 *.sln
+*.slnx
 *.suo
 *.user
 *.VC.db

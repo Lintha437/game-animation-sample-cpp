@@ -32,6 +32,8 @@ def ignored(paths):
 
 
 def check_project(project, paths, bootstrap, errors):
+    if len(project) > 20:
+        errors.append("Unreal project descriptor names must contain at most 20 characters.")
     descriptor = f"{project}.uproject"
     descriptors = {path for path in paths if "/" not in path and path.endswith(".uproject")}
     if bootstrap:
@@ -77,6 +79,7 @@ def check_ignore_and_lfs(project, paths, errors):
         for name in ("Binaries", "Intermediate", "Saved", "DerivedDataCache")
     ]
     generated = [path.removeprefix("./") for path in generated]
+    generated.extend([".vsconfig", f"{project}.sln", f"{project}.slnx"])
     for path in ignored(keep):
         errors.append(f"Project input is ignored: {path}")
     for path in sorted(set(generated) - set(ignored(generated))):
@@ -102,7 +105,8 @@ def check_ignore_and_lfs(project, paths, errors):
 def check_text(paths, errors):
     for path in sorted(paths):
         is_config = path.startswith("Config/") and path.endswith(".ini")
-        is_cpp = path.startswith("Source/") and PurePosixPath(path).suffix in {".cpp", ".h", ".hpp", ".inl"}
+        is_source = path.startswith("Source/") or re.match(r"^Plugins/[^/]+/Source/", path)
+        is_cpp = is_source and PurePosixPath(path).suffix in {".cpp", ".h", ".hpp", ".inl"}
         if not (is_config or is_cpp):
             continue
         try:
